@@ -1,0 +1,413 @@
+/**
+ * RoadGuard Hybrid — Firebase AI Logic routing for the Chrome desktop dashboard.
+ *
+ * Every model call goes through the official `firebase/ai` SDK (v13.4.0 verified):
+ *   getGenerativeModel(ai, { mode: InferenceMode.X, inCloudParams, onDeviceParams })
+ *
+ * Routing table (also in README.md):
+ *   scrubPiiOnDevice        ONLY_ON_DEVICE    raw resident notes must never leave the machine
+ *   summarizeReportHybrid   PREFER_ON_DEVICE  fast + free locally, cloud fallback on other browsers
+ *   clusterAndRankInCloud   ONLY_IN_CLOUD     multi-report reasoning, bigger context than Nano's budget
+ *   generateWorkOrderInCloud ONLY_IN_CLOUD    long structured output (> Nano's ~256-token sweet spot)
+ *   (PREFER_IN_CLOUD is used by the Android app's Spanish translation fallback path — see README.)
+ *
+ * Demo Mode (no Firebase config): each function returns a deterministic local
+ * result tagged `rule_based`, so the dashboard is still fully clickable.
+ */
+import {
+  getGenerativeModel,
+  InferenceMode,
+  Schema,
+  type GenerationConfig,
+  type GenerativeModel,
+  type HybridParams,
+} from 'firebase/ai'
+import { firebase, DEFAULT_CLOUD_MODEL } from './firebase'
+import { centroid, preGroupByDistance } from './geo'
+import { redactPiiLocally, stillHasContactPii } from './pii'
+import { scoreReports } from '../shared/costModel'
+import type { HazardCluster, HazardReport, HazardType, InferenceSource, NanoStatus, WorkOrder } from '../shared/types'
+import { buildWorkOrderCsv, buildWorkOrderMarkdown, type WorkOrderPlan } from './workOrderFormat'
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Model factory
+// ─────────────────────────────────────────────────────────────────────────────
+
+let cloudModelName = DEFAULT_CLOUD_MODEL
+let cloudEnabled = true
+
+/** Called after Remote Config loads (`cloud_model_name`, `cloud_enabled`). */
+export function configureCloud(opts: { modelName: string; enabled: boolean }) {
+  cloudModelName = opts.modelName || DEFAULT_CLOUD_MODEL
+  cloudEnabled = opts.enabled
+}
+
+/** Nano on Chrome desktop is validated for English; declare it explicitly. */
+const EN_TEXT_IO = {
+  expectedInputs: [{ type: 'text' as const, languages: ['en'] }],
+  expectedOutputs: [{ type: 'text' as const, languages: ['en'] }],
+}
+
+function model(
+  mode: HybridParams['mode'],
+  opts: {
+    systemInstruction?: string
+    generationConfig?: GenerationConfig
+    /** JSON Schema for Chrome's Prompt API structured output (on-device). */
+    responseConstraint?: object
+  } = {},
+): GenerativeModel {
+  if (!firebase) throw new Error('Firebase is not configured')
+  const params: HybridParams = {
+    mode,
+    inCloudParams: {
+      model: cloudModelName,
+      systemInstruction: opts.systemInstruction,
+      generationConfig: opts.generationConfig,
+    },
+    onDeviceParams: {
+      createOptions: {
+        ...EN_TEXT_IO,
+        initialPrompts: opts.systemInstruction ? [{ role: 'system', content: [{ type: 'text', value: opts.systemInstruction }] }] : undefined,
+      },
+      promptOptions: opts.responseConstraint ? { responseConstraint: opts.responseConstraint } : undefined,
+    },
+  }
+  return getGenerativeModel(firebase.ai, params)
+}
+
+function assertCloudAllowed() {
+  if (!cloudEnabled) throw new Error('Cloud AI is disabled by Remote Config (cloud_enabled=false).')
+}
+
+const asSource = (s: string | undefined, fallback: InferenceSource): InferenceSource =>
+  s === 'on_device' || s === 'in_cloud' ? s : fallback
+
+function parseJson<T>(text: string): T {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim()
+  return JSON.parse(cleaned) as T
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Chrome built-in AI (Gemini Nano via the Prompt API)
+// ─────────────────────────────────────────────────────────────────────────────
+
+type LanguageModelAvailability = 'unavailable' | 'downloadable' | 'downloading' | 'available'
+interface LanguageModelStatic {
+  availability(options?: object): Promise<LanguageModelAvailability>
+}
+
+function getLanguageModelGlobal(): LanguageModelStatic | null {
+  const lm = (globalThis as unknown as { LanguageModel?: LanguageModelStatic }).LanguageModel
+  return lm ?? null
+}
+
+/** Non-intrusive check (safe to call on page load — does NOT trigger a download). */
+export async function checkChromeNano(): Promise<NanoStatus> {
+  const lm = getLanguageModelGlobal()
+  if (!lm) return 'unsupported'
+  try {
+    const a = await lm.availability(EN_TEXT_IO)
+    if (a === 'available') return 'ready'
+    if (a === 'downloadable') return 'downloadable'
+    if (a === 'downloading') return 'downloading'
+    return 'unsupported'
+  } catch {
+    return 'error'
+  }
+}
+
+/**
+ * Must be triggered by a user gesture (button click): Chrome only allows the
+ * Prompt API to start a model download after user activation.
+ * Uses the SDK's `GenerativeModel.initializeDeviceModel()`.
+ */
+export async function initializeChromeNano(onProgress?: (fraction: number) => void): Promise<NanoStatus> {
+  if (!getLanguageModelGlobal()) return 'unsupported'
+  if (!firebase) {
+    // Without Firebase we can still report availability, but cannot run the SDK.
+    return checkChromeNano()
+  }
+  const m = model(InferenceMode.PREFER_ON_DEVICE)
+  await m.initializeDeviceModel((p) => onProgress?.(p))
+  return checkChromeNano()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1) PII scrub — ONLY_ON_DEVICE
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SCRUB_SYSTEM = `You redact personal information from short road-hazard notes written by residents.
+Replace every person's name with [NAME], every phone number with [PHONE], every email with [EMAIL], and every street address with a house number with [ADDRESS].
+Keep everything else (the hazard description, landmarks, times) exactly as written.
+Return only the rewritten note, nothing else.`
+
+export interface ScrubResult {
+  text: string
+  source: InferenceSource
+  note?: string
+}
+
+export async function scrubPiiOnDevice(note: string): Promise<ScrubResult> {
+  if (!firebase) {
+    return { text: redactPiiLocally(note).text, source: 'rule_based', note: 'Demo Mode: local redaction rules (no data left the browser).' }
+  }
+  try {
+    const m = model(InferenceMode.ONLY_ON_DEVICE, { systemInstruction: SCRUB_SYSTEM })
+    const result = await m.generateContent(`Note: ${note}`)
+    let text = result.response.text().trim()
+    // Defense in depth: Nano is small — run deterministic rules on its output too.
+    if (stillHasContactPii(text)) text = redactPiiLocally(text).text
+    return { text, source: asSource(result.response.inferenceSource, 'on_device') }
+  } catch (err) {
+    // ONLY_ON_DEVICE throws when Nano isn't available. Never fall back to cloud for raw PII.
+    console.warn('[RoadGuard] On-device scrub unavailable, using local rules', err)
+    return {
+      text: redactPiiLocally(note).text,
+      source: 'rule_based',
+      note: 'Gemini Nano unavailable — used local redaction rules instead. Raw note was NOT sent to the cloud.',
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2) Per-report summary — PREFER_ON_DEVICE
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface SummaryResult {
+  text: string
+  source: InferenceSource
+}
+
+export async function summarizeReportHybrid(report: HazardReport): Promise<SummaryResult> {
+  // Only scrubbed / redacted text is ever included (PREFER_ON_DEVICE can fall back to cloud).
+  const safeNote = report.scrubbedNote ?? redactPiiLocally(report.residentNote).text
+  const facts = [
+    `Hazard: ${report.hazardType.replace('_', ' ')}`,
+    `Severity: ${report.severity}/5`,
+    `Passable by car: ${report.passable ? 'yes' : 'no'}`,
+    `Location: ${report.locationLabel}, ${report.city}`,
+    `Field triage: ${report.summary}`,
+    `Resident note (redacted): ${safeNote}`,
+  ].join('\n')
+
+  if (!firebase) {
+    return {
+      text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${report.passable ? 'Passable with caution.' : 'Treat as impassable.'}`,
+      source: 'rule_based',
+    }
+  }
+  const m = model(InferenceMode.PREFER_ON_DEVICE, {
+    systemInstruction:
+      'You write one-sentence (max 30 words) dispatch summaries of road hazards for a county operations desk. Lead with the action needed. No names or contact details.',
+    generationConfig: { maxOutputTokens: 120, temperature: 0.2 },
+  })
+  const result = await m.generateContent(facts)
+  return { text: result.response.text().trim(), source: asSource(result.response.inferenceSource, 'in_cloud') }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3) Cluster + rank — ONLY_IN_CLOUD (after local Haversine pre-grouping)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const HAZARD_TYPES: HazardType[] = ['pothole', 'sinkhole', 'washout', 'flooding', 'downed_tree', 'signal_outage', 'debris', 'other']
+
+const clusterSchema = Schema.object({
+  properties: {
+    clusters: Schema.array({
+      items: Schema.object({
+        properties: {
+          reportIds: Schema.array({ items: Schema.string() }),
+          hazardType: Schema.enumString({ enum: HAZARD_TYPES }),
+          mergedSummary: Schema.string({ description: 'One sentence, max 30 words, no names or contact info.' }),
+          rationale: Schema.string({ description: 'Why these reports are (or are not) the same defect, and priority reasoning. Max 40 words.' }),
+          priorityAdjustment: Schema.integer({ description: 'Adjust the provided local score by -10..+10 based on safety context.' }),
+        },
+      }),
+    }),
+  },
+})
+
+interface CloudClusterOut {
+  clusters: {
+    reportIds: string[]
+    hazardType: HazardType
+    mergedSummary: string
+    rationale: string
+    priorityAdjustment: number
+  }[]
+}
+
+function buildCluster(
+  members: HazardReport[],
+  extra: { mergedSummary?: string; rationale?: string; hazardType?: HazardType; adjustment?: number; source: InferenceSource },
+): HazardCluster {
+  const score = scoreReports(members)
+  const lead = [...members].sort((a, b) => b.severity - a.severity)[0]
+  const adj = Math.max(-10, Math.min(10, Math.round(extra.adjustment ?? 0)))
+  return {
+    id: `cl-${lead.id}-${members.length}`,
+    regionId: lead.regionId,
+    reportIds: members.map((r) => r.id),
+    centroid: centroid(members),
+    locationLabel: `${lead.locationLabel}, ${lead.city}`,
+    hazardType: extra.hazardType ?? lead.hazardType,
+    maxSeverity: Math.max(...members.map((r) => r.severity)),
+    priorityScore: Math.max(0, Math.min(100, score.score + adj)),
+    priorityRank: 0,
+    mergedSummary: extra.mergedSummary ?? lead.summary,
+    rationale: extra.rationale ?? score.factors.join('; '),
+    proactiveCostUsd: score.proactiveCostUsd,
+    avoidedCostUsd: score.expectedAvoidedCostUsd,
+    source: extra.source,
+    createdAtMs: Date.now(),
+  }
+}
+
+function rank(clusters: HazardCluster[]): HazardCluster[] {
+  return [...clusters]
+    .sort((a, b) => b.priorityScore - a.priorityScore || b.maxSeverity - a.maxSeverity)
+    .map((c, i) => ({ ...c, priorityRank: i + 1 }))
+}
+
+export interface ClusterResult {
+  clusters: HazardCluster[]
+  source: InferenceSource
+  preGroupCount: number
+}
+
+export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeters = 250): Promise<ClusterResult> {
+  const open = reports.filter((r) => r.status !== 'repaired')
+  const groups = preGroupByDistance(open, radiusMeters)
+
+  if (!firebase) {
+    const clusters = groups.map((g) => buildCluster(g, { source: 'rule_based' }))
+    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length }
+  }
+  assertCloudAllowed()
+
+  // Compact, PII-free payload: ids, type, severity, scrubbed summary, local score.
+  const payload = groups.map((g, gi) => ({
+    group: gi,
+    localScore: scoreReports(g).score,
+    reports: g.map((r) => ({
+      id: r.id,
+      type: r.hazardType,
+      severity: r.severity,
+      passable: r.passable,
+      road: r.roadClass,
+      where: `${r.locationLabel}, ${r.city}`,
+      summary: r.summary,
+      note: r.scrubbedNote ?? redactPiiLocally(r.residentNote).text,
+    })),
+  }))
+
+  const m = model(InferenceMode.ONLY_IN_CLOUD, {
+    systemInstruction:
+      'You are a road-maintenance triage analyst. Reports were pre-grouped by distance (≤250 m). Within each group, merge reports that describe the SAME physical defect into one cluster; split reports that are different defects. Every input report id must appear in exactly one output cluster. Never invent ids. Never include personal information.',
+    generationConfig: { responseMimeType: 'application/json', responseSchema: clusterSchema, temperature: 0.1 },
+  })
+  const result = await m.generateContent(JSON.stringify({ groups: payload }))
+  const out = parseJson<CloudClusterOut>(result.response.text())
+
+  // Validate: only known ids, each used once; anything missing becomes a singleton.
+  const byId = new Map(open.map((r) => [r.id, r]))
+  const used = new Set<string>()
+  const clusters: HazardCluster[] = []
+  for (const c of out.clusters ?? []) {
+    const members = (c.reportIds ?? []).filter((id) => byId.has(id) && !used.has(id)).map((id) => byId.get(id)!)
+    if (members.length === 0) continue
+    members.forEach((r) => used.add(r.id))
+    clusters.push(
+      buildCluster(members, {
+        mergedSummary: c.mergedSummary,
+        rationale: c.rationale,
+        hazardType: HAZARD_TYPES.includes(c.hazardType) ? c.hazardType : undefined,
+        adjustment: c.priorityAdjustment,
+        source: 'in_cloud',
+      }),
+    )
+  }
+  for (const r of open) if (!used.has(r.id)) clusters.push(buildCluster([r], { source: 'rule_based' }))
+
+  return { clusters: rank(clusters), source: asSource(result.response.inferenceSource, 'in_cloud'), preGroupCount: groups.length }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4) Work order — ONLY_IN_CLOUD (plain Markdown/CSV, no agency logos)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const workOrderSchema = Schema.object({
+  properties: {
+    title: Schema.string(),
+    scopeOfWork: Schema.string({ description: '2-3 sentences.' }),
+    steps: Schema.array({ items: Schema.string() }),
+    crew: Schema.string({ description: 'e.g. "2-person patch crew".' }),
+    equipment: Schema.array({ items: Schema.string() }),
+    trafficControl: Schema.string(),
+    estimatedCrewHours: Schema.number(),
+    safetyNotes: Schema.string(),
+  },
+})
+
+function localPlan(cluster: HazardCluster): WorkOrderPlan {
+  const t = cluster.hazardType.replace('_', ' ')
+  return {
+    title: `Repair ${t} — ${cluster.locationLabel}`,
+    scopeOfWork: `Inspect and repair the reported ${t} at ${cluster.locationLabel}. ${cluster.mergedSummary}`,
+    steps: ['Set up traffic control per standard MUTCD layout', 'Inspect and measure defect; photograph before', 'Perform repair appropriate to defect type', 'Clean up, photograph after, reopen lane', 'Mark repaired in RoadGuard to notify reporters'],
+    crew: cluster.maxSeverity >= 4 ? '3-person crew + supervisor' : '2-person crew',
+    equipment: ['Truck with arrow board', 'Cones / barricades', 'Hand tools', cluster.hazardType === 'pothole' ? 'Hot/cold patch material + plate compactor' : 'Materials per inspection'],
+    trafficControl: cluster.maxSeverity >= 4 ? 'Lane closure with flaggers' : 'Shoulder work zone',
+    estimatedCrewHours: cluster.maxSeverity >= 4 ? 8 : 3,
+    safetyNotes: 'Verify utilities before excavation. Reassess if depression is growing (possible sinkhole).',
+  }
+}
+
+export interface WorkOrderResult {
+  workOrder: WorkOrder
+  source: InferenceSource
+}
+
+export async function generateWorkOrderInCloud(cluster: HazardCluster, members: HazardReport[]): Promise<WorkOrderResult> {
+  let plan: WorkOrderPlan
+  let source: InferenceSource
+  if (!firebase) {
+    plan = localPlan(cluster)
+    source = 'rule_based'
+  } else {
+    assertCloudAllowed()
+    const m = model(InferenceMode.ONLY_IN_CLOUD, {
+      systemInstruction:
+        'You draft concise, practical road-repair work orders for a generic public-works crew. Do not reference or imply any specific government agency, seal, or logo. Do not include personal information. Costs are provided separately — do not invent dollar amounts.',
+      generationConfig: { responseMimeType: 'application/json', responseSchema: workOrderSchema, temperature: 0.3 },
+    })
+    const result = await m.generateContent(
+      JSON.stringify({
+        location: cluster.locationLabel,
+        hazardType: cluster.hazardType,
+        maxSeverity: cluster.maxSeverity,
+        summary: cluster.mergedSummary,
+        rationale: cluster.rationale,
+        reportCount: members.length,
+        impassable: members.some((r) => !r.passable),
+        fieldSummaries: members.map((r) => r.summary),
+      }),
+    )
+    plan = parseJson<WorkOrderPlan>(result.response.text())
+    source = asSource(result.response.inferenceSource, 'in_cloud')
+  }
+  const createdAtMs = Date.now()
+  const workOrder: WorkOrder = {
+    id: `wo-${cluster.id}-${createdAtMs}`,
+    clusterId: cluster.id,
+    regionId: cluster.regionId,
+    title: plan.title,
+    markdown: buildWorkOrderMarkdown(plan, cluster, members, source, createdAtMs),
+    csv: buildWorkOrderCsv(plan, cluster, members),
+    status: 'open',
+    source,
+    createdAtMs,
+  }
+  return { workOrder, source }
+}

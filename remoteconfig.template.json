@@ -1,0 +1,24 @@
+{
+  "parameters": {
+    "confidence_escalation_threshold": {
+      "defaultValue": { "value": "0.6" },
+      "description": "On-device triage results with confidence below this are queued for ONLY_IN_CLOUD escalation.",
+      "valueType": "NUMBER"
+    },
+    "auto_escalate_min_severity": {
+      "defaultValue": { "value": "4" },
+      "description": "Reports at or above this severity (1-5) are always escalated to the cloud for a repair estimate.",
+      "valueType": "NUMBER"
+    },
+    "cloud_model_name": {
+      "defaultValue": { "value": "gemini-3.5-flash-lite" },
+      "description": "Cloud Gemini model for the in-cloud half of hybrid calls (Gemini Developer API). Pick one marked 'billing not required' in the Firebase AI Logic model list.",
+      "valueType": "STRING"
+    },
+    "cloud_enabled": {
+      "defaultValue": { "value": "true" },
+      "description": "Kill switch: when false, cloud-only features are disabled and the apps stay fully on-device.",
+      "valueType": "BOOLEAN"
+    }
+  }
+}
