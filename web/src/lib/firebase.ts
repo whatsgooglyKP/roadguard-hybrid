@@ -54,14 +54,13 @@ export interface FirebaseServices {
   ai: AI
 }
 
-const env = import.meta.env
 const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: env.VITE_FIREBASE_APP_ID,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
 }
 
 export const isFirebaseConfigured = Boolean(
@@ -73,7 +72,7 @@ export const isFirebaseConfigured = Boolean(
 
 export const appCheckWarning: string | null = (() => {
   if (!isFirebaseConfigured) return null
-  if (!env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY && !(env.DEV && env.VITE_APPCHECK_DEBUG_TOKEN)) {
+  if (!import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY && !(import.meta.env.DEV && import.meta.env.VITE_APPCHECK_DEBUG_TOKEN)) {
     return 'App Check is not configured (set VITE_RECAPTCHA_ENTERPRISE_SITE_KEY). Firebase AI Logic calls will be rejected while App Check is enforced.'
   }
   return null
@@ -94,12 +93,13 @@ function initServices(): FirebaseServices | null {
     // fresh debug token in the console; any other value is used as the token.
     // Never enable debug tokens in production builds.
     let appCheck: AppCheck | null = null
-    const debugToken = env.VITE_APPCHECK_DEBUG_TOKEN
-    if (env.DEV && debugToken) {
+    // Only read in dev: in production builds this folds to `undefined`, so the token is never bundled.
+    const debugToken = import.meta.env.DEV ? import.meta.env.VITE_APPCHECK_DEBUG_TOKEN : undefined
+    if (import.meta.env.DEV && debugToken) {
       globalThis.FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken === 'true' ? true : debugToken
     }
-    const siteKey = env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY
-    if (siteKey || (env.DEV && debugToken)) {
+    const siteKey = import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY
+    if (siteKey || (import.meta.env.DEV && debugToken)) {
       appCheck = initializeAppCheck(app, {
         // With a debug token set, the SDK swaps in the debug provider; a site key
         // is still required by the constructor, so use a placeholder in dev.
@@ -118,7 +118,7 @@ function initServices(): FirebaseServices | null {
 
     // ── Remote Config ─────────────────────────────────────────────────────
     const remoteConfig = getRemoteConfig(app)
-    remoteConfig.settings.minimumFetchIntervalMillis = env.DEV ? 60_000 : 3_600_000
+    remoteConfig.settings.minimumFetchIntervalMillis = import.meta.env.DEV ? 60_000 : 3_600_000
     remoteConfig.defaultConfig = REMOTE_CONFIG_DEFAULTS
 
     // ── Firebase AI Logic (Gemini Developer API backend, free tier) ───────

@@ -170,7 +170,8 @@ export default function App() {
     setBusy('summarize')
     try {
       const res = await summarizeReportHybrid(selected)
-      setSummaries((s) => ({ ...s, [selected.id]: res }))
+      setSummaries((s) => ({ ...s, [selected.id]: { text: res.text, source: res.source } }))
+      if (res.note) toast('info', res.note)
     } catch (e) {
       toast('error', `Summarize failed: ${(e as Error).message}`)
     } finally {
@@ -185,6 +186,7 @@ export default function App() {
     try {
       const res = await clusterAndRankInCloud(pool)
       setClusters(res.clusters)
+      if (res.note) toast('info', res.note)
       const merged = res.clusters.filter((c) => c.reportIds.length > 1).length
       toast('success', `${res.clusters.length} repair clusters (${merged} merged duplicates) from ${res.preGroupCount} local groups.`)
       if (firebase) await saveClusters(res.clusters)
@@ -201,7 +203,8 @@ export default function App() {
     setBusyClusterId(cluster.id)
     try {
       const members = reports.filter((r) => cluster.reportIds.includes(r.id))
-      const { workOrder } = await generateWorkOrderInCloud(cluster, members)
+      const { workOrder, note } = await generateWorkOrderInCloud(cluster, members)
+      if (note) toast('info', note)
       setWorkOrders((w) => ({ ...w, [cluster.id]: workOrder }))
       if (firebase) await saveWorkOrder(workOrder, cluster.reportIds)
       else cluster.reportIds.forEach((id) => patchLocal(id, { status: 'work_order' }))

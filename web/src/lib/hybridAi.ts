@@ -76,6 +76,17 @@ function model(
   return getGenerativeModel(firebase.ai, params)
 }
 
+/** Short, user-facing reason a cloud call failed (App Check, quota, network...). */
+function cloudFailureNote(what: string, err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err)
+  const hint = /app.?check|403|permission|forbidden|token/i.test(msg)
+    ? 'App Check rejected the request (no reCAPTCHA key on this host).'
+    : /network|fetch|offline|failed to fetch/i.test(msg)
+      ? 'No network.'
+      : 'Cloud AI unavailable.'
+  return `${hint} ${what} fell back to local rules (badged “Local rules”).`
+}
+
 function assertCloudAllowed() {
   if (!cloudEnabled) throw new Error('Cloud AI is disabled by Remote Config (cloud_enabled=false).')
 }
@@ -177,6 +188,8 @@ export async function scrubPiiOnDevice(note: string): Promise<ScrubResult> {
 export interface SummaryResult {
   text: string
   source: InferenceSource
+  /** Set when a cloud/on-device call failed and local rules were used instead. */
+  note?: string
 }
 
 export async function summarizeReportHybrid(report: HazardReport): Promise<SummaryResult> {
@@ -191,12 +204,12 @@ export async function summarizeReportHybrid(report: HazardReport): Promise<Summa
     `Resident note (redacted): ${safeNote}`,
   ].join('\n')
 
-  if (!firebase) {
-    return {
-      text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${report.passable ? 'Passable with caution.' : 'Treat as impassable.'}`,
-      source: 'rule_based',
-    }
-  }
+  const localSummary = (): SummaryResult => ({
+    text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${report.passable ? 'Passable with caution.' : 'Treat as impassable.'}`,
+    source: 'rule_based',
+  })
+  if (!firebase) return localSummary()
+  try {
   const m = model(InferenceMode.PREFER_ON_DEVICE, {
     systemInstruction:
       'You write one-sentence (max 30 words) dispatch summaries of road hazards for a county operations desk. Lead with the action needed. No names or contact details.',
@@ -204,6 +217,10 @@ export async function summarizeReportHybrid(report: HazardReport): Promise<Summa
   })
   const result = await m.generateContent(facts)
   return { text: result.response.text().trim(), source: asSource(result.response.inferenceSource, 'in_cloud') }
+  } catch (err) {
+    console.warn('[RoadGuard] Hybrid summarize failed, using local rules', err)
+    return { ...localSummary(), note: cloudFailureNote('Summarize', err) }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -274,6 +291,7 @@ export interface ClusterResult {
   clusters: HazardCluster[]
   source: InferenceSource
   preGroupCount: number
+  note?: string
 }
 
 export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeters = 250): Promise<ClusterResult> {
@@ -284,6 +302,7 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
     const clusters = groups.map((g) => buildCluster(g, { source: 'rule_based' }))
     return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length }
   }
+  try {
   assertCloudAllowed()
 
   // Compact, PII-free payload: ids, type, severity, scrubbed summary, local score.
@@ -331,6 +350,12 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
   for (const r of open) if (!used.has(r.id)) clusters.push(buildCluster([r], { source: 'rule_based' }))
 
   return { clusters: rank(clusters), source: asSource(result.response.inferenceSource, 'in_cloud'), preGroupCount: groups.length }
+  } catch (err) {
+    // Graceful degradation: local Haversine grouping + deterministic scoring.
+    console.warn('[RoadGuard] Cloud cluster/rank failed, using local rules', err)
+    const clusters = groups.map((g) => buildCluster(g, { source: 'rule_based' }))
+    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length, note: cloudFailureNote('Cluster & Rank', err) }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -367,15 +392,18 @@ function localPlan(cluster: HazardCluster): WorkOrderPlan {
 export interface WorkOrderResult {
   workOrder: WorkOrder
   source: InferenceSource
+  note?: string
 }
 
 export async function generateWorkOrderInCloud(cluster: HazardCluster, members: HazardReport[]): Promise<WorkOrderResult> {
   let plan: WorkOrderPlan
   let source: InferenceSource
+  let note: string | undefined
   if (!firebase) {
     plan = localPlan(cluster)
     source = 'rule_based'
   } else {
+    try {
     assertCloudAllowed()
     const m = model(InferenceMode.ONLY_IN_CLOUD, {
       systemInstruction:
@@ -396,6 +424,12 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
     )
     plan = parseJson<WorkOrderPlan>(result.response.text())
     source = asSource(result.response.inferenceSource, 'in_cloud')
+    } catch (err) {
+      console.warn('[RoadGuard] Cloud work order failed, using local template', err)
+      plan = localPlan(cluster)
+      source = 'rule_based'
+      note = cloudFailureNote('Work order', err)
+    }
   }
   const createdAtMs = Date.now()
   const workOrder: WorkOrder = {
@@ -409,5 +443,5 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
     source,
     createdAtMs,
   }
-  return { workOrder, source }
+  return { workOrder, source, note }
 }
