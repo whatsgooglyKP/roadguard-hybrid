@@ -6,7 +6,6 @@ import {
   collection,
   doc,
   onSnapshot,
-  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -27,13 +26,16 @@ export interface ReportsSnapshot {
 export function subscribeReports(regionId: string | null, cb: (snap: ReportsSnapshot) => void, onError: (e: Error) => void): Unsubscribe {
   if (!firebase) return () => {}
   const base = collection(firebase.db, 'reports')
-  const q = regionId ? query(base, where('regionId', '==', regionId), orderBy('createdAtMs', 'desc')) : query(base, orderBy('createdAtMs', 'desc'))
+  // Single-field filter only (no composite index needed); sort newest-first on the client.
+  const q = regionId ? query(base, where('regionId', '==', regionId)) : query(base)
   return onSnapshot(
     q,
     { includeMetadataChanges: true },
     (snap) => {
       cb({
-        reports: snap.docs.map((d) => ({ ...(d.data() as HazardReport), id: d.id })),
+        reports: snap.docs
+          .map((d) => ({ ...(d.data() as HazardReport), id: d.id }))
+          .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)),
         pendingWrites: snap.docs.filter((d) => d.metadata.hasPendingWrites).length,
         fromCache: snap.metadata.fromCache,
       })
