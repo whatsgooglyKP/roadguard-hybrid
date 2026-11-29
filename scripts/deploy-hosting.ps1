@@ -17,6 +17,11 @@ function Refresh-Path {
   $env:Path = "$m;$u"
 }
 function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
+# PS 5.1 turns redirected native stderr into terminating errors under 'Stop'; capture output safely.
+function Capture([string]$exe, [string[]]$exeArgs) {
+  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { return (& $exe @exeArgs 2>&1 | Out-String) } finally { $ErrorActionPreference = $old }
+}
 function Step($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
 
 # 1) Node: check first, install only if missing -----------------------------------------------
@@ -59,20 +64,28 @@ Set-Location $RepoDir
 
 # 4) Login (opens browser only if needed) -----------------------------------------------------
 Step '4/8 Firebase login'
-$who = (& $fb login:list 2>&1 | Out-String)
+$who = Capture $fb @('login:list')
 if ($who -match 'No authorized accounts') { & $fb login } else { Write-Host 'Already logged in.' }
+$projs = Capture $fb @('projects:list')
+if ($projs -notmatch 'roadguard-hybrid') {
+  Write-Host 'This Firebase login cannot see project roadguard-hybrid. Re-signing in - pick the Google account that owns the project.' -ForegroundColor Yellow
+  & $fb login --reauth
+  $projs = Capture $fb @('projects:list')
+  if ($projs -notmatch 'roadguard-hybrid') { throw 'Still no access to roadguard-hybrid. Run: firebase logout   then rerun this line and sign in with the account that created the project.' }
+}
+Write-Host 'Firebase account can access roadguard-hybrid.' -ForegroundColor Green
 
 # 5) Public web config -> git-ignored env file ------------------------------------------------
 Step '5/8 Web config'
-$cfgText = (& $fb apps:sdkconfig WEB --project $ProjectId 2>&1 | Out-String)
-function Pick($key) { if ($cfgText -match "[`"']?$key[`"']?\s*:\s*[`"']([^`"']+)[`"']") { $Matches[1] } else { throw "Could not read $key from Firebase web config. Is there a Web app in the project? Output:`n$cfgText" } }
+# Public Firebase web config (safe to ship; it's in every web bundle anyway).
 $envLines = @(
-  "VITE_FIREBASE_API_KEY=$(Pick 'apiKey')",
-  "VITE_FIREBASE_AUTH_DOMAIN=$(Pick 'authDomain')",
-  "VITE_FIREBASE_PROJECT_ID=$(Pick 'projectId')",
-  "VITE_FIREBASE_STORAGE_BUCKET=$(Pick 'storageBucket')",
-  "VITE_FIREBASE_MESSAGING_SENDER_ID=$(Pick 'messagingSenderId')",
-  "VITE_FIREBASE_APP_ID=$(Pick 'appId')",
+  "VITE_FIREBASE_API_KEY=AIzaSyAeZe013VH17xDtPHT_AG2EU5KPD_DFXWU",
+  "VITE_FIREBASE_AUTH_DOMAIN=roadguard-hybrid.firebaseapp.com",
+  "VITE_FIREBASE_PROJECT_ID=roadguard-hybrid",
+  "VITE_FIREBASE_STORAGE_BUCKET=roadguard-hybrid.firebasestorage.app",
+  "VITE_FIREBASE_MESSAGING_SENDER_ID=462711987518",
+  "VITE_FIREBASE_APP_ID=1:462711987518:web:a5e027f300503f2827606f",
+  "VITE_CLOUD_MODEL_NAME=gemini-3.5-flash-lite",
   'VITE_APPCHECK_DEBUG_TOKEN='
 )
 # .env.production.local is git-ignored (*.local) and only used by `vite build`.
