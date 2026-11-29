@@ -58,27 +58,17 @@ Step '3/5 web\.env.local'
 if (Test-Path $EnvFile) {
   Write-Host 'web\.env.local already exists - leaving it untouched.'
 } else {
-  if (-not (Have 'firebase.cmd') -and -not (Have 'firebase')) {
-    npm.cmd install -g firebase-tools
-    Refresh-Path
-    $env:Path += ";$(npm.cmd config get prefix)"
-  }
-  $fb = if (Have 'firebase.cmd') { 'firebase.cmd' } else { 'firebase' }
-  $who = Capture $fb @('login:list')
-  if ($who -match 'No authorized accounts') { & $fb login }
-  $cfgText = Capture $fb @('apps:sdkconfig', 'WEB', '--project', $ProjectId)
-  function Pick($key) { if ($cfgText -match "[`"']?${key}[`"']?\s*:\s*[`"']([^`"']+)[`"']") { $Matches[1] } else { throw "Could not read $key from Firebase web config. Output:`n$cfgText" } }
   Write-Host ''
   Write-Host 'App Check debug token: paste it here and press Enter (blank = skip; cloud AI buttons will then fall back to Local rules).'
   Write-Host 'Where to find it: our earlier chat, or Firebase Console > App Check > Apps > RoadGuard web app > Manage debug tokens.'
   $tok = (Read-Host 'Debug token').Trim()
   $lines = @(
-    "VITE_FIREBASE_API_KEY=$(Pick 'apiKey')",
-    "VITE_FIREBASE_AUTH_DOMAIN=$(Pick 'authDomain')",
-    "VITE_FIREBASE_PROJECT_ID=$(Pick 'projectId')",
-    "VITE_FIREBASE_STORAGE_BUCKET=$(Pick 'storageBucket')",
-    "VITE_FIREBASE_MESSAGING_SENDER_ID=$(Pick 'messagingSenderId')",
-    "VITE_FIREBASE_APP_ID=$(Pick 'appId')",
+    "VITE_FIREBASE_API_KEY=AIzaSyAeZe013VH17xDtPHT_AG2EU5KPD_DFXWU",
+    "VITE_FIREBASE_AUTH_DOMAIN=roadguard-hybrid.firebaseapp.com",
+    "VITE_FIREBASE_PROJECT_ID=roadguard-hybrid",
+    "VITE_FIREBASE_STORAGE_BUCKET=roadguard-hybrid.firebasestorage.app",
+    "VITE_FIREBASE_MESSAGING_SENDER_ID=462711987518",
+    "VITE_FIREBASE_APP_ID=1:462711987518:web:a5e027f300503f2827606f",
     'VITE_RECAPTCHA_ENTERPRISE_SITE_KEY=',
     "VITE_APPCHECK_DEBUG_TOKEN=$tok",
     'VITE_CLOUD_MODEL_NAME=gemini-3.5-flash-lite'

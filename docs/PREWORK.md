@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/whatsgooglyKP/roadguard-hybrid/main/script
 ```
 
 - Checks Node, pulls the latest code, creates web\.env.local only if it does not exist, runs npm install, opens Chrome at http://localhost:5173 and starts the dev server. Leave the window open; Ctrl+C stops it.
-- First run only: it may open a Firebase login in your browser, then ask "Debug token". Paste the Web App Check debug token and press Enter. You can find it in our earlier chat, or in Firebase Console → App Check → Apps → (web app) → ⋮ → Manage debug tokens. Blank is allowed (cloud AI then falls back to Local rules).
+- First run only: it asks for "Debug token". Paste the Web App Check debug token and press Enter. You can find it in our earlier chat, or in Firebase Console → App Check → Apps → (web app) → ⋮ → Manage debug tokens. Blank is allowed (cloud AI then falls back to Local rules).
 - The token is saved only in web\.env.local on your laptop (git-ignored). It is never in the repo or this document.
 - Header should say "Firebase connected". Click "Seed 20 Demo Reports" once.
 
