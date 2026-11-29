@@ -79,7 +79,7 @@ Write-Host 'Firebase account can access roadguard-hybrid.' -ForegroundColor Gree
 Step '5/8 Web config'
 # Public Firebase web config (safe to ship; it's in every web bundle anyway).
 $envLines = @(
-  "VITE_FIREBASE_API_KEY=AIzaSyAeZe013VH17xDtPHT_AG2EU5KPD_DFXWU",
+  "VITE_FIREBASE_API_KEY=AIzaSyAeZeO13VH17xDtPHT_AG2EU5KPD_DFXWU",
   "VITE_FIREBASE_AUTH_DOMAIN=roadguard-hybrid.firebaseapp.com",
   "VITE_FIREBASE_PROJECT_ID=roadguard-hybrid",
   "VITE_FIREBASE_STORAGE_BUCKET=roadguard-hybrid.firebasestorage.app",
