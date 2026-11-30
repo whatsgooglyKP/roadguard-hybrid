@@ -2,7 +2,7 @@
 
 **On-scene road hazard triage that keeps working when the towers don't.**
 
-**Demo video: (link)**
+**Demo video: [Watch on YouTube](https://youtu.be/5fUiEzwM0OM)** · **Live dashboard: [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app)**
 
 RoadGuard Hybrid is a two-platform app built on **Firebase AI Logic hybrid inference** for the
 [#BuildHybridAI hackathon](https://firebasehybridaihackathon.devpost.com/):
