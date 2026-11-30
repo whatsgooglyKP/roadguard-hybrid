@@ -136,6 +136,12 @@ roadguard-hybrid/
 
 **Requirements:** Node 20+ and Chrome desktop **139+**.
 
+**Windows PowerShell helpers:** `scripts/run-local.ps1` and `scripts/deploy-hosting.ps1`
+read `VITE_FIREBASE_*` from `web/.env.local` (or the environment), not from hardcoded values.
+Copy `web/.env.example` → `web/.env.local` and fill in the Firebase web config first.
+If those values are missing, the scripts exit with a setup message and never print secrets.
+See [docs/PREWORK.md](docs/PREWORK.md) for the one-liners.
+
 ```bash
 cd web
 npm install

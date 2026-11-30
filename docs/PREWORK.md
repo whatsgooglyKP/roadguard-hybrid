@@ -11,6 +11,7 @@ For Kevin. Everything is copy/paste — nothing to edit. Do the steps in order. 
 irm https://raw.githubusercontent.com/whatsgooglyKP/roadguard-hybrid/main/scripts/deploy-hosting.ps1 | iex
 ```
 
+- First-time setup: if `web\.env.local` is not already on this laptop, copy `web\.env.example` to `web\.env.local` and fill in the `VITE_FIREBASE_*` values from Firebase Console → Project settings → General → Your apps → Web app. The script reads those values from the local env file (or environment variables). It fails with a clear message if they are missing and never prints them. If you already ran the local dashboard, your existing `web\.env.local` is reused.
 - Checks Node first (installs Node LTS with winget only if missing), installs the Firebase CLI, pulls the latest code, and opens a browser for Firebase login only if needed (use the Google account that owns the roadguard-hybrid project).
 - Builds WITHOUT any App Check debug token, then deploys Hosting + Firestore rules/indexes (all free Spark features, no billing).
 - Success looks like: "https://roadguard-hybrid.web.app/ -> HTTP 200".
@@ -23,8 +24,9 @@ irm https://raw.githubusercontent.com/whatsgooglyKP/roadguard-hybrid/main/script
 irm https://raw.githubusercontent.com/whatsgooglyKP/roadguard-hybrid/main/scripts/run-local.ps1 | iex
 ```
 
-- Checks Node, pulls the latest code, creates web\.env.local only if it does not exist, runs npm install, opens Chrome at http://localhost:5173 and starts the dev server. Leave the window open; Ctrl+C stops it.
-- First run only: it asks for "Debug token". Paste the Web App Check debug token and press Enter. You can find it in our earlier chat, or in Firebase Console → App Check → Apps → (web app) → ⋮ → Manage debug tokens. Blank is allowed (cloud AI then falls back to Local rules).
+- First-time setup: copy `web\.env.example` to `web\.env.local` and fill in the `VITE_FIREBASE_*` values from Firebase Console → Project settings → General → Your apps → Web app. The script will not start without them and never prints the values. If `web\.env.local` already exists, it is left untouched.
+- Checks Node, pulls the latest code, confirms web\.env.local, runs npm install, opens Chrome at http://localhost:5173 and starts the dev server. Leave the window open; Ctrl+C stops it.
+- First run only (when the script has to create web\.env.local from another local .env or from environment variables): it asks for "Debug token". Paste the Web App Check debug token and press Enter. You can find it in our earlier chat, or in Firebase Console → App Check → Apps → (web app) → ⋮ → Manage debug tokens. Blank is allowed (cloud AI then falls back to Local rules).
 - The token is saved only in web\.env.local on your laptop (git-ignored). It is never in the repo or this document.
 - Header should say "Firebase connected". Click "Seed 20 Demo Reports" once.
 

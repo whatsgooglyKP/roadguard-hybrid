@@ -1,15 +1,80 @@
-# RoadGuard Hybrid - one-shot, zero-edit local dashboard launcher for Windows PowerShell 5.1+.
-# Run (copy/paste, nothing to edit):
+# RoadGuard Hybrid - local dashboard launcher for Windows PowerShell 5.1+.
+# Before the first run, copy web\.env.example to web\.env.local and fill in the
+# VITE_FIREBASE_* values from Firebase Console > Project settings > Your apps > Web.
+# Existing web\.env.local is left untouched (values are never printed).
+#
+# Run:
 #   irm https://raw.githubusercontent.com/whatsgooglyKP/roadguard-hybrid/main/scripts/run-local.ps1 | iex
 #
-# Node check-first -> latest code -> web\.env.local (ONLY if missing; public config from Firebase CLI + an
-# optional App Check debug token you type at the prompt, so no secret lives in the repo) -> npm install ->
+# Node check-first -> latest code -> confirm web\.env.local (or build it from a repo .env /
+# environment variables; optional App Check debug token at the prompt) -> npm install ->
 # opens Chrome at http://localhost:5173 -> npm run dev. Press Ctrl+C in this window to stop.
 $ErrorActionPreference = 'Stop'
 $ProjectId = 'roadguard-hybrid'
 $RepoZip   = 'https://github.com/whatsgooglyKP/roadguard-hybrid/archive/refs/heads/main.zip'
 $RepoDir   = Join-Path $env:USERPROFILE 'roadguard-hybrid'
 $Url       = 'http://localhost:5173'
+
+# Required Firebase web config. These used to be hardcoded in this script; they
+# now come from a local .env file or from environment variables so they are never
+# stored in the repo. Optional keys (model name, reCAPTCHA, App Check debug token)
+# are loaded the same way when present.
+$RequiredEnvKeys = @(
+  'VITE_FIREBASE_API_KEY',
+  'VITE_FIREBASE_AUTH_DOMAIN',
+  'VITE_FIREBASE_PROJECT_ID',
+  'VITE_FIREBASE_STORAGE_BUCKET',
+  'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  'VITE_FIREBASE_APP_ID'
+)
+
+# Load KEY=value pairs from a local .env file. Existing keys in $into are left
+# alone, so environment variables (loaded first) always win. Values are never printed.
+function Import-DotEnv([string]$path, [hashtable]$into) {
+  if (-not (Test-Path $path)) { return }
+  foreach ($raw in [IO.File]::ReadAllLines($path)) {
+    $line = $raw.Trim()
+    if ($line -eq '' -or $line.StartsWith('#')) { continue }
+    $eq = $line.IndexOf('=')
+    if ($eq -lt 1) { continue }
+    $k = $line.Substring(0, $eq).Trim()
+    $v = $line.Substring($eq + 1).Trim()
+    if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+      $v = $v.Substring(1, $v.Length - 2)
+    }
+    if ($k -and -not $into.ContainsKey($k)) { $into[$k] = $v }
+  }
+}
+
+# Read Firebase web config from the environment, then from the first .env files
+# that define each key. Throws a clear setup message if a required value is missing.
+# Never logs or prints secret values.
+function Get-FirebaseWebConfig {
+  param([string[]]$SearchPaths)
+  $allKeys = $RequiredEnvKeys + @('VITE_CLOUD_MODEL_NAME', 'VITE_RECAPTCHA_ENTERPRISE_SITE_KEY', 'VITE_APPCHECK_DEBUG_TOKEN')
+  $cfg = @{}
+  foreach ($k in $allKeys) {
+    $ev = [Environment]::GetEnvironmentVariable($k)
+    if (-not $ev) { $ev = [Environment]::GetEnvironmentVariable($k, 'User') }
+    if ($ev) { $cfg[$k] = $ev }
+  }
+  foreach ($p in $SearchPaths) { Import-DotEnv $p $cfg }
+  $missing = @($RequiredEnvKeys | Where-Object { -not $cfg[$_] })
+  if ($missing.Count -gt 0) {
+    throw @"
+Missing Firebase web config: $($missing -join ', ').
+
+Copy web\.env.example to web\.env.local and fill in the values from:
+  Firebase Console > Project settings > General > Your apps > Web app > SDK setup and configuration.
+
+These values are no longer hardcoded in the repo. They are also picked up from
+environment variables, or from web\.env, web\.env.local, web\.env.production.local,
+or a .env file at the repo root.
+"@
+  }
+  return $cfg
+}
+
 
 function Refresh-Path {
   $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -53,28 +118,38 @@ Set-Location $RepoDir
 $WebDir  = Join-Path $RepoDir 'web'
 $EnvFile = Join-Path $WebDir '.env.local'
 
-# 3) web\.env.local - only if missing ---------------------------------------------------------
+# 3) web\.env.local - reuse if present; otherwise build from env / other .env files ------------
 Step '3/5 web\.env.local'
 if (Test-Path $EnvFile) {
   Write-Host 'web\.env.local already exists - leaving it untouched.'
+  # Verify required keys are present. Values are never printed.
+  [void](Get-FirebaseWebConfig -SearchPaths @($EnvFile))
 } else {
+  $cfg = Get-FirebaseWebConfig -SearchPaths @(
+    (Join-Path $WebDir '.env'),
+    (Join-Path $RepoDir '.env')
+  )
   Write-Host ''
   Write-Host 'App Check debug token: paste it here and press Enter (blank = skip; cloud AI buttons will then fall back to Local rules).'
   Write-Host 'Where to find it: our earlier chat, or Firebase Console > App Check > Apps > RoadGuard web app > Manage debug tokens.'
   $tok = (Read-Host 'Debug token').Trim()
+  $model = $cfg['VITE_CLOUD_MODEL_NAME']
+  if (-not $model) { $model = 'gemini-3.5-flash-lite' }
+  $recaptcha = $cfg['VITE_RECAPTCHA_ENTERPRISE_SITE_KEY']
+  if (-not $recaptcha) { $recaptcha = '' }
   $lines = @(
-    "VITE_FIREBASE_API_KEY=AIzaSyAeZeO13VH17xDtPHT_AG2EU5KPD_DFXWU",
-    "VITE_FIREBASE_AUTH_DOMAIN=roadguard-hybrid.firebaseapp.com",
-    "VITE_FIREBASE_PROJECT_ID=roadguard-hybrid",
-    "VITE_FIREBASE_STORAGE_BUCKET=roadguard-hybrid.firebasestorage.app",
-    "VITE_FIREBASE_MESSAGING_SENDER_ID=462711987518",
-    "VITE_FIREBASE_APP_ID=1:462711987518:web:a5e027f300503f2827606f",
-    'VITE_RECAPTCHA_ENTERPRISE_SITE_KEY=',
+    "VITE_FIREBASE_API_KEY=$($cfg['VITE_FIREBASE_API_KEY'])",
+    "VITE_FIREBASE_AUTH_DOMAIN=$($cfg['VITE_FIREBASE_AUTH_DOMAIN'])",
+    "VITE_FIREBASE_PROJECT_ID=$($cfg['VITE_FIREBASE_PROJECT_ID'])",
+    "VITE_FIREBASE_STORAGE_BUCKET=$($cfg['VITE_FIREBASE_STORAGE_BUCKET'])",
+    "VITE_FIREBASE_MESSAGING_SENDER_ID=$($cfg['VITE_FIREBASE_MESSAGING_SENDER_ID'])",
+    "VITE_FIREBASE_APP_ID=$($cfg['VITE_FIREBASE_APP_ID'])",
+    "VITE_RECAPTCHA_ENTERPRISE_SITE_KEY=$recaptcha",
     "VITE_APPCHECK_DEBUG_TOKEN=$tok",
-    'VITE_CLOUD_MODEL_NAME=gemini-3.5-flash-lite'
+    "VITE_CLOUD_MODEL_NAME=$model"
   )
   [IO.File]::WriteAllLines($EnvFile, $lines, (New-Object Text.UTF8Encoding($false)))
-  Write-Host 'Wrote web\.env.local (git-ignored; never committed).'
+  Write-Host 'Wrote web\.env.local (git-ignored; never committed). Values were not printed.'
 }
 
 # 4) Dependencies -----------------------------------------------------------------------------
