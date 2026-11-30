@@ -316,7 +316,11 @@ private fun StatusChip(status: String, pending: Boolean) {
         status == Status.REPAIRED -> Chip("Repaired ✓", Emerald)
         pending -> Chip("Queued (offline)", Amber)
         status == Status.ESCALATED -> Chip("Escalated", Fuchsia)
-        status == Status.QUEUED -> Chip("Syncing…", Amber)
+        // "queued" on the document only means the status field has not been flipped yet.
+        // If this report is not in the pending-write set, Firestore already accepted the
+        // create, so show Synced even before that field catches up (and while fromCache
+        // is still true). "Syncing…" was misleading next to the "All synced" chip.
+        status == Status.QUEUED -> Chip("Synced", Sky)
         else -> Chip(status.replace('_', ' ').replaceFirstChar { it.uppercase() }, Sky)
     }
 }

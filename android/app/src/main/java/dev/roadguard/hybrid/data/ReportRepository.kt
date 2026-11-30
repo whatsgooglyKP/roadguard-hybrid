@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -41,20 +42,48 @@ class ReportRepository(
     /** Fire-and-forget so it works offline (the Task only completes on server ack). */
     fun submit(report: HazardReport) {
         reports.document(report.id).set(report)
-            .addOnSuccessListener { Log.i(TAG, "Report ${report.id} acknowledged by server") }
+            .addOnSuccessListener {
+                Log.i(TAG, "Report ${report.id} acknowledged by server")
+                // Flip queued → synced here, as soon as the create is acknowledged.
+                // The list listener's fromCache flag is not a reliable signal — it can
+                // stay true when results are served from the persistent offline cache,
+                // which left reports stuck on the "Syncing…" chip.
+                markSynced(report.id)
+            }
             .addOnFailureListener { Log.e(TAG, "Report ${report.id} rejected", it) }
     }
 
     fun markSynced(id: String) {
-        reports.document(id).update(
-            mapOf("status" to Status.SYNCED, "syncedAtMs" to System.currentTimeMillis())
-        )
+        val ref = reports.document(id)
+        // Check the local cache first so we don't overwrite a later workflow
+        // state (escalated, repaired, etc.) if an escalation write already landed.
+        ref.get(com.google.firebase.firestore.Source.CACHE)
+            .addOnSuccessListener { snap ->
+                val current = snap.getString("status")
+                if (current != null && current != Status.QUEUED) {
+                    Log.i(TAG, "markSynced($id) skipped; status is already $current")
+                    return@addOnSuccessListener
+                }
+                applySynced(ref, id)
+            }
+            .addOnFailureListener { e ->
+                Log.w(TAG, "markSynced($id): no cached doc, trying update anyway", e)
+                applySynced(ref, id)
+            }
+    }
+
+    private fun applySynced(ref: com.google.firebase.firestore.DocumentReference, id: String) {
+        ref.update(mapOf("status" to Status.SYNCED, "syncedAtMs" to System.currentTimeMillis()))
+            .addOnSuccessListener { Log.i(TAG, "Report $id marked synced") }
+            .addOnFailureListener { e -> Log.e(TAG, "markSynced($id) failed", e) }
     }
 
     fun saveEscalation(id: String, escalation: Escalation) {
         reports.document(id).update(
             mapOf("escalation" to escalation.toMap(), "status" to Status.ESCALATED)
         )
+            .addOnSuccessListener { Log.i(TAG, "Escalation saved for $id") }
+            .addOnFailureListener { e -> Log.e(TAG, "saveEscalation($id) failed", e) }
     }
 
     data class MyReports(
@@ -81,12 +110,21 @@ class ReportRepository(
     }
 
     private fun myReportsFor(me: String): Flow<MyReports> {
+        // MetadataChanges.INCLUDE is required so we get a follow-up snapshot when
+        // hasPendingWrites / isFromCache flips, even if the document fields did not.
         return reports
             .whereEqualTo("reporterUid", me)
             .orderBy("createdAtMs", Query.Direction.DESCENDING)
             .limit(50)
             .snapshots(MetadataChanges.INCLUDE)
+            .catch { e ->
+                Log.e(TAG, "myReports listener failed. If this mentions a missing index, deploy firestore.indexes.json.", e)
+            }
             .map { snap ->
+                Log.d(
+                    TAG,
+                    "myReports: ${snap.size()} docs, fromCache=${snap.metadata.isFromCache}, pending=${snap.documents.count { it.metadata.hasPendingWrites() }}",
+                )
                 MyReports(
                     reports = snap.documents.mapNotNull { it.toObject<HazardReport>() },
                     pendingIds = snap.documents.filter { it.metadata.hasPendingWrites() }.map { it.id }.toSet(),

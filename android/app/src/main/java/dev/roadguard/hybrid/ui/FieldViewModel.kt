@@ -213,7 +213,11 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = myReports.value
         for (r in snapshot.reports) {
             val pending = r.id in snapshot.pendingIds
-            if (!pending && r.status == Status.QUEUED && !snapshot.fromCache) repo.markSynced(r.id)
+            // Once the create is acknowledged (not in pendingIds), flip queued → synced.
+            // We used to also require !snapshot.fromCache, but isFromCache can stay true
+            // when the listener is served from the persistent offline cache — even after
+            // the server has the document. That left existing reports stuck on "Syncing…".
+            if (!pending && r.status == Status.QUEUED) repo.markSynced(r.id)
         }
         if (!_ui.value.online || !config.cloudEnabled) return
         val toEscalate = snapshot.reports.filter {
