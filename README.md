@@ -2,6 +2,8 @@
 
 **On-scene road hazard triage that keeps working when the towers don't.**
 
+**Demo video: (link)**
+
 RoadGuard Hybrid is a two-platform app built on **Firebase AI Logic hybrid inference** for the
 [#BuildHybridAI hackathon](https://firebasehybridaihackathon.devpost.com/):
 
@@ -191,8 +193,10 @@ cd web && npx tsc -b --noEmit && npm run build     # zero errors
 cd .. && firebase deploy --only hosting
 ```
 
-**For judges:** test the **hosted Chrome dashboard** directly. Android App Check debug tokens are per-device, so the
-APK on GitHub Releases uses Play Integrity or needs its own debug token.
+**For judges:** a hosted dashboard and a downloadable APK are optional and are not in this repo yet.
+To run the apps locally, follow the web and Android quickstarts above. A hosted web build needs a
+reCAPTCHA Enterprise site key. A debug APK needs a per-device App Check debug token (never commit
+those tokens).
 
 ---
 
