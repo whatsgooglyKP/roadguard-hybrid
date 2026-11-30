@@ -1,5 +1,5 @@
 import { COST_ASSUMPTIONS, formatUsd } from '../shared/costModel'
-import type { HazardCluster, HazardReport, InferenceSource } from '../shared/types'
+import { isImpassable, type HazardCluster, type HazardReport, type InferenceSource } from '../shared/types'
 
 export interface WorkOrderPlan {
   title: string
@@ -65,7 +65,7 @@ export function buildWorkOrderMarkdown(
 export function buildWorkOrderCsv(plan: WorkOrderPlan, cluster: HazardCluster, members: HazardReport[]): string {
   const header = ['work_order_title', 'cluster_id', 'priority_rank', 'priority_score', 'report_id', 'hazard_type', 'severity', 'passable', 'location', 'lat', 'lng', 'summary', 'crew', 'est_crew_hours', 'proactive_cost_usd_illustrative']
   const rows = members.map((r) =>
-    [plan.title, cluster.id, cluster.priorityRank, cluster.priorityScore, r.id, r.hazardType, r.severity, r.passable ? 'yes' : 'no', `${r.locationLabel}, ${r.city}`, r.lat, r.lng, r.summary, plan.crew, plan.estimatedCrewHours, cluster.proactiveCostUsd].map(csvCell).join(','),
+    [plan.title, cluster.id, cluster.priorityRank, cluster.priorityScore, r.id, r.hazardType, r.severity, isImpassable(r) ? 'no' : 'yes', `${r.locationLabel}, ${r.city}`, r.lat, r.lng, r.summary, plan.crew, plan.estimatedCrewHours, cluster.proactiveCostUsd].map(csvCell).join(','),
   )
   return [header.join(','), ...rows].join('\n') + '\n'
 }

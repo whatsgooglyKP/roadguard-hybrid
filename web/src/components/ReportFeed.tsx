@@ -1,4 +1,4 @@
-import type { HazardReport, InferenceSource, ReportStatus } from '../shared/types'
+import { isImpassable, type HazardReport, type InferenceSource, type ReportStatus } from '../shared/types'
 import { SeverityPill, SourceBadge, StatusBadge, hazardIcon, hazardLabel } from './Badges'
 
 export type StatusFilter = 'all' | 'open' | ReportStatus
@@ -102,7 +102,7 @@ export function ReportFeed(p: Props) {
                   <SourceBadge source={r.triageSource} />
                   <StatusBadge status={r.status} />
                   {r.stormMode && <span className="text-[11px] text-amber-300">⛈️</span>}
-                  {!r.passable && <span className="text-[11px] font-semibold text-red-300">⛔ impassable</span>}
+                  {isImpassable(r) && <span className="text-[11px] font-semibold text-red-300">⛔ impassable</span>}
                   {r.scrubbedNote && <span className="text-[11px] text-emerald-300">🔒 scrubbed</span>}
                 </div>
               </div>

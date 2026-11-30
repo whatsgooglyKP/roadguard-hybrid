@@ -26,7 +26,7 @@ import { firebase, DEFAULT_CLOUD_MODEL } from './firebase'
 import { centroid, preGroupByDistance } from './geo'
 import { redactPiiLocally, stillHasContactPii } from './pii'
 import { scoreReports } from '../shared/costModel'
-import type { HazardCluster, HazardReport, HazardType, InferenceSource, NanoStatus, WorkOrder } from '../shared/types'
+import { isImpassable, type HazardCluster, type HazardReport, type HazardType, type InferenceSource, type NanoStatus, type WorkOrder } from '../shared/types'
 import { buildWorkOrderCsv, buildWorkOrderMarkdown, type WorkOrderPlan } from './workOrderFormat'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -198,14 +198,14 @@ export async function summarizeReportHybrid(report: HazardReport): Promise<Summa
   const facts = [
     `Hazard: ${report.hazardType.replace('_', ' ')}`,
     `Severity: ${report.severity}/5`,
-    `Passable by car: ${report.passable ? 'yes' : 'no'}`,
+    `Passable by car: ${isImpassable(report) ? 'no' : 'yes'}`,
     `Location: ${report.locationLabel}, ${report.city}`,
     `Field triage: ${report.summary}`,
     `Resident note (redacted): ${safeNote}`,
   ].join('\n')
 
   const localSummary = (): SummaryResult => ({
-    text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${report.passable ? 'Passable with caution.' : 'Treat as impassable.'}`,
+    text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${isImpassable(report) ? 'Treat as impassable.' : 'Passable with caution.'}`,
     source: 'rule_based',
   })
   if (!firebase) return localSummary()
@@ -313,7 +313,7 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
       id: r.id,
       type: r.hazardType,
       severity: r.severity,
-      passable: r.passable,
+      passable: !isImpassable(r),
       road: r.roadClass,
       where: `${r.locationLabel}, ${r.city}`,
       summary: r.summary,
@@ -418,7 +418,7 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
         summary: cluster.mergedSummary,
         rationale: cluster.rationale,
         reportCount: members.length,
-        impassable: members.some((r) => !r.passable),
+        impassable: members.some((r) => isImpassable(r)),
         fieldSummaries: members.map((r) => r.summary),
       }),
     )

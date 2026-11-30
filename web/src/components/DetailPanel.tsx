@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { COST_ASSUMPTIONS, formatUsd, scoreReports } from '../shared/costModel'
-import type { HazardCluster, HazardReport, InferenceSource, WorkOrder } from '../shared/types'
+import { isImpassable, type HazardCluster, type HazardReport, type InferenceSource, type WorkOrder } from '../shared/types'
 import { SeverityPill, SourceBadge, StatusBadge, hazardIcon, hazardLabel } from './Badges'
 
 export type BusyAction = 'scrub' | 'summarize' | 'cluster' | 'workorder' | 'repair' | null
@@ -78,7 +78,7 @@ export function DetailPanel(p: Props) {
               )}
             </div>
             <p className="text-slate-300">{r.summary}</p>
-            <p className="text-slate-400">{r.passable ? 'Passable by car' : '⛔ Not passable'}{r.stormMode ? ' · captured in Storm Mode' : ''}{r.deviceModel ? ` · ${r.deviceModel}` : ''}</p>
+            <p className="text-slate-400">{isImpassable(r) ? '⛔ Not passable' : 'Passable by car'}{r.stormMode ? ' · captured in Storm Mode' : ''}{r.deviceModel ? ` · ${r.deviceModel}` : ''}</p>
           </div>
 
           <div className="space-y-1.5 rounded-lg bg-slate-950/60 p-2 text-xs">

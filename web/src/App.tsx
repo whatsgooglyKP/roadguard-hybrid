@@ -19,7 +19,7 @@ import { markRepaired, saveClusters, saveScrub, saveWorkOrder, seedReports, subs
 import { downloadText } from './lib/workOrderFormat'
 import { DEFAULT_REGION_ID, REGIONS } from './shared/regions'
 import { SEED_REPORTS } from './shared/seedReports'
-import type { HazardCluster, HazardReport, InferenceSource, NanoStatus, WorkOrder } from './shared/types'
+import { isImpassable, type HazardCluster, type HazardReport, type InferenceSource, type NanoStatus, type WorkOrder } from './shared/types'
 
 interface Toast {
   id: number
@@ -105,7 +105,7 @@ export default function App() {
   const visible = useMemo(() => {
     return reports.filter((r) => {
       if (regionId !== 'anywhere' && r.regionId !== regionId) return false
-      if (stormMode && !(r.stormMode || !r.passable)) return false
+      if (stormMode && !(r.stormMode || isImpassable(r))) return false
       if (statusFilter === 'open' && r.status === 'repaired') return false
       if (statusFilter !== 'all' && statusFilter !== 'open' && r.status !== statusFilter) return false
       if (sourceFilter !== 'all' && r.triageSource !== sourceFilter) return false

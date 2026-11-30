@@ -19,6 +19,7 @@ data class HazardReport(
     var summary: String = "",
     /** 0..1 */
     var confidence: Double = 0.0,
+    /** true unless severity is 4 or 5. Display should use severity, not this flag alone. */
     var passable: Boolean = true,
     var lat: Double = 0.0,
     var lng: Double = 0.0,

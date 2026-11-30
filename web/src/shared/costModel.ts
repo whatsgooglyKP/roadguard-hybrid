@@ -12,7 +12,7 @@
  * incident (claims above the caps require a legislative claim bill). We use the
  * caps only as an upper bound on per-incident liability *exposure*.
  */
-import type { HazardReport, HazardType, RoadClass } from './types'
+import { isImpassable, type HazardReport, type HazardType, type RoadClass } from './types'
 
 export const COST_ASSUMPTIONS = {
   /** Illustrative: typical proactive repair of a reported defect. */
@@ -76,7 +76,7 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
  * Score a group of nearby reports (1+). More independent reports at one spot
  * raise confidence the defect is real and increase priority.
  */
-export function scoreReports(reports: Pick<HazardReport, 'hazardType' | 'severity' | 'roadClass' | 'passable' | 'stormMode'>[]): PriorityBreakdown {
+export function scoreReports(reports: Pick<HazardReport, 'hazardType' | 'severity' | 'roadClass' | 'stormMode'>[]): PriorityBreakdown {
   if (reports.length === 0) {
     return { score: 0, proactiveCostUsd: 0, expectedAvoidedCostUsd: 0, benefitCostRatio: 0, factors: [] }
   }
@@ -84,7 +84,7 @@ export function scoreReports(reports: Pick<HazardReport, 'hazardType' | 'severit
   // Dominant hazard = the one on the most severe report.
   const lead = [...reports].sort((a, b) => b.severity - a.severity)[0]
   const exposure = Math.max(...reports.map((r) => ROAD_EXPOSURE[r.roadClass]))
-  const impassable = reports.some((r) => !r.passable)
+  const impassable = reports.some((r) => isImpassable(r))
   const storm = reports.some((r) => r.stormMode)
 
   const severityFactor = maxSeverity / 5 // 0.2..1

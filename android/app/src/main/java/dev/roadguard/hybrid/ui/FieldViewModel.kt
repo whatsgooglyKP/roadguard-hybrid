@@ -174,7 +174,8 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
                     severity = triage.severity,
                     summary = triage.summary,
                     confidence = triage.confidence,
-                    passable = passability?.passable ?: triage.passable,
+                    // Impassable only at severity 4–5 (road unsafe / closed), not from a missing Storm Mode answer.
+                    passable = triage.severity < 4,
                     lat = location?.first ?: 0.0,
                     lng = location?.second ?: 0.0,
                     locationLabel = location?.let { "GPS %.5f, %.5f".format(it.first, it.second) } ?: "Location unavailable",

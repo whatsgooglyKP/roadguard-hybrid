@@ -57,13 +57,13 @@ class HybridTriageService(
             "severity" to Schema.integer("1 = cosmetic … 5 = road unsafe / closed"),
             "summary" to Schema.string("Max 25 words. What and where on the roadway. No names."),
             "confidence" to Schema.double("0.0 to 1.0 — how sure you are"),
-            "passable" to Schema.boolean("Can a normal passenger car pass safely?"),
+            "passable" to Schema.boolean("true if a normal passenger car can still use the lane; false only if the hazard blocks or makes the lane unsafe."),
         )
     )
 
     private val passabilitySchema = Schema.obj(
         mapOf(
-            "passable" to Schema.boolean("Can a normal passenger car pass safely right now?"),
+            "passable" to Schema.boolean("true if a normal passenger car can still get through; false only if the hazard blocks or makes the lane unsafe."),
             "reason" to Schema.string("Max 15 words."),
         )
     )
@@ -146,7 +146,9 @@ class HybridTriageService(
             text(
                 buildString {
                     append("You are a road-hazard triage assistant. Classify the hazard in this photo. ")
-                    append("Return JSON with hazardType, severity (1-5), summary (max 25 words), confidence (0-1), passable.")
+                    append("Return JSON with hazardType, severity (1-5), summary (max 25 words), confidence (0-1), passable. ")
+                    append("Severity 1 is cosmetic, 5 is the road unsafe or closed. ")
+                    append("Set passable to false only if a normal passenger car cannot get through or the lane is unsafe; if unsure, set passable to true.")
                     if (!residentHint.isNullOrBlank()) {
                         // Only a short, non-identifying hint — never the full note.
                         append(" Reporter hint: ").append(residentHint.take(120))
@@ -157,12 +159,14 @@ class HybridTriageService(
         return try {
             val response = triageModel().generateContent(prompt)
             val o = JSONObject(response.text.orEmpty().stripFences())
+            val severity = o.optInt("severity", 3).coerceIn(1, 5)
             TriageResult(
                 hazardType = o.optString("hazardType", HazardType.OTHER).takeIf { it in HazardType.ALL } ?: HazardType.OTHER,
-                severity = o.optInt("severity", 3).coerceIn(1, 5),
+                severity = severity,
                 summary = o.optString("summary", "Road hazard reported.").take(200),
                 confidence = o.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
-                passable = o.optBoolean("passable", true),
+                // Stored and shown as impassable only at severity 4–5, even if the model omitted passable.
+                passable = severity < 4,
                 source = response.inferenceSource.toSourceString(),
             )
         } catch (e: Exception) {
@@ -173,7 +177,7 @@ class HybridTriageService(
                 severity = 3,
                 summary = "Hazard photo captured offline; AI triage pending.",
                 confidence = 0.2,
-                passable = true,
+                passable = true, // severity 3 is not impassable
                 source = Source.RULE_BASED,
             )
         }
@@ -186,15 +190,16 @@ class HybridTriageService(
         val response = stormModel().generateContent(
             content {
                 image(downscale(photo, MAX_MODEL_EDGE_PX))
-                text("Storm Mode: can a normal passenger car safely drive through what is shown? Return JSON {passable, reason}.")
+                text("Storm Mode: can a normal passenger car get through what is shown? Return JSON {passable, reason}. Set passable to false only if the hazard blocks or makes the lane unsafe for a normal car. If you cannot tell, set passable to true.")
             }
         )
         val o = JSONObject(response.text.orEmpty().stripFences())
-        PassabilityResult(o.optBoolean("passable", false), o.optString("reason", ""), ranOnDevice = true)
+        // A missing field is unknown, not impassable.
+        PassabilityResult(o.optBoolean("passable", true), o.optString("reason", ""), ranOnDevice = true)
     } catch (e: Exception) {
         // ONLY_ON_DEVICE throws when Nano is unavailable — never silently hit the network.
         Log.w(TAG, "On-device passability unavailable", e)
-        PassabilityResult(passable = false, reason = "On-device model unavailable — treat as impassable.", ranOnDevice = false)
+        PassabilityResult(passable = true, reason = "On-device model unavailable — passability unknown.", ranOnDevice = false)
     }
 
     // ── 3) Safety tip for the reporter — PREFER_IN_CLOUD ──────────────────────────────

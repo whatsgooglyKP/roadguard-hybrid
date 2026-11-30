@@ -262,7 +262,7 @@ private fun TriageCard(last: LastTriage, live: HazardReport?, pending: Boolean) 
             }
             Text(r.summary, color = Color.White)
             Text(
-                "Confidence ${(r.confidence * 100).toInt()}% · ${if ((last.passability?.passable ?: r.passable)) "Passable" else "⛔ Not passable"}",
+                "Confidence ${(r.confidence * 100).toInt()}% · ${if (r.severity < 4) "Passable" else "⛔ Not passable"}",
                 color = Slate400, fontSize = 12.sp,
             )
             last.passability?.let { p ->

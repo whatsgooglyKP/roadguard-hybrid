@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, Tooltip, useMap } from 'react-leaflet'
-import type { HazardCluster, HazardReport, Region } from '../shared/types'
+import { isImpassable, type HazardCluster, type HazardReport, type Region } from '../shared/types'
 import { SEVERITY_COLORS, hazardIcon, hazardLabel } from './Badges'
 
 interface Props {
@@ -90,7 +90,7 @@ export function MapView({ reports, clusters, region, selectedId, onSelect }: Pro
                   {r.locationLabel}, {r.city}
                 </div>
                 <div className="text-slate-400">
-                  {r.passable ? 'Passable' : '⛔ Impassable'} · {r.status.replace('_', ' ')} · triage {r.triageSource.replace('_', '-')}
+                  {isImpassable(r) ? '⛔ Impassable' : 'Passable'} · {r.status.replace('_', ' ')} · triage {r.triageSource.replace('_', '-')}
                 </div>
               </div>
             </Popup>
