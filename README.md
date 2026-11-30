@@ -2,7 +2,7 @@
 
 **On-scene road hazard triage that keeps working when the towers don't.**
 
-**Demo video: [Watch on YouTube](https://youtu.be/5fUiEzwM0OM)** · **Live dashboard: [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app)**
+**Demo video: [Watch on YouTube](https://youtu.be/5fUiEzwM0OM)** · **Live dashboard: [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app)** · **Android APK: [GitHub Releases](https://github.com/whatsgooglyKP/roadguard-hybrid/releases/latest)**
 
 RoadGuard Hybrid is a two-platform app built on **Firebase AI Logic hybrid inference** for the
 [#BuildHybridAI hackathon](https://firebasehybridaihackathon.devpost.com/):
@@ -25,6 +25,37 @@ a real need there.
 > **No real people, no agency endorsement.** Every resident name and phone number in the demo data is fictional
 > (555-01xx numbers). RoadGuard Hybrid is not affiliated with, and uses no logos or seals of, any city, county,
 > state DOT, or federal agency.
+
+---
+
+## Install the Android app (judges)
+
+Download the Field App APK from the latest GitHub Release:
+
+**[github.com/whatsgooglyKP/roadguard-hybrid/releases/latest](https://github.com/whatsgooglyKP/roadguard-hybrid/releases/latest)**
+
+1. Open that link on an Android phone and download the APK.
+2. If Android blocks the install, allow this source under **Settings → Apps → Special app access → Install unknown apps** (wording varies by version), then install.
+3. Grant **Camera** and **Location** when the app asks.
+
+**Requirements**
+
+- **Android 8.0 or later.** `minSdk` is 26, required by `firebase-ai-ondevice`.
+- **Gemini Nano** is served by AICore on supported devices. The in-app **Gemini Nano (on-device)** card reports `Ready`, `Downloadable`, `Downloading`, or `Unavailable`. If it says Downloadable, stay on Wi-Fi with the app in the foreground and tap **Download on-device model**. Nano is not available on every phone; this app was developed and demoed on a Pixel 10.
+
+**What works offline (no cell or Wi-Fi)**
+
+- Photo capture and GPS.
+- Writing the report into Firestore's on-device offline cache (it syncs when connectivity returns).
+- Photo → structured triage (`PREFER_ON_DEVICE`) when Nano is **Ready**.
+- Storm Mode passability (`ONLY_ON_DEVICE`) when Nano is **Ready**.
+- If Nano is unavailable or an AI call fails, triage and the driver safety tip fall back to deterministic **local rules** in the app. Those rules do not depend on App Check or a network connection.
+
+**App Check and cloud features**
+
+The file on the Release is a **debug APK**. Debug builds use Firebase's debug App Check provider, which issues a *per-device* token. A judge's device will not have that token registered, so **cloud** Firebase AI Logic calls (repair escalation, Spanish translation, and the cloud half of `PREFER_ON_DEVICE` when Nano is unavailable) may be rejected. On-device Nano inference and the local-rules fallback still run on the phone. Firestore security rules require only a signed-in user (anonymous auth); they do not check App Check. After a successful sign-in, queued reports should appear on the [live dashboard](https://roadguard-hybrid.web.app) once the device is online.
+
+The hosted dashboard at [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app) does not need the APK.
 
 ---
 
@@ -193,10 +224,9 @@ cd web && npx tsc -b --noEmit && npm run build     # zero errors
 cd .. && firebase deploy --only hosting
 ```
 
-**For judges:** a hosted dashboard and a downloadable APK are optional and are not in this repo yet.
-To run the apps locally, follow the web and Android quickstarts above. A hosted web build needs a
-reCAPTCHA Enterprise site key. A debug APK needs a per-device App Check debug token (never commit
-those tokens).
+**For judges:** the dashboard is hosted at [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app).
+The Android APK and install steps are in **[Install the Android app (judges)](#install-the-android-app-judges)**
+above. Never commit App Check debug tokens, `web/.env.local`, or `google-services.json`.
 
 ---
 

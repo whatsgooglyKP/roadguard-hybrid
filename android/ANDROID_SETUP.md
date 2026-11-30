@@ -30,7 +30,8 @@ The scaffold was compiled with `./gradlew :app:assembleDebug` (JDK 17, SDK platf
 2. Firebase Console → **Security → App Check → Apps** → your Android app → **⋮ → Manage debug tokens → Add debug token** → paste it → Save.
 3. Make sure **Firebase AI Logic** shows **Enforced** under App Check → APIs.
    If AI calls fail with 401/403 or an App Check error, the token isn't registered yet.
-   **Never commit the token** or ship a debug build.
+   **Never commit the token.** A debug APK for judges will not have their device token registered;
+   see the root README for what still works in that case.
 
 ## 5. Get Gemini Nano onto the device
 - The **Gemini Nano** card on the main screen calls `model.onDeviceExtension?.checkStatus()`:
@@ -59,6 +60,15 @@ The scaffold was compiled with `./gradlew :app:assembleDebug` (JDK 17, SDK platf
 | Triage never says On-Device | Nano isn't **Ready** (step 5), or the app is in the background (on-device only runs in the foreground). |
 | Firestore permission denied | Deploy `firestore.rules` from the repo root and confirm Anonymous Auth is enabled. |
 
-## 8. Release APK (for the Devpost submission)
-- Debug tokens are per-device, so judges should use the **hosted web dashboard**.
-- If you attach an APK to a GitHub Release, register the app's SHA-256 with **Play Integrity** in App Check (release builds use `PlayIntegrityAppCheckProviderFactory`).
+## 8. Sideloadable APK (for the Devpost submission)
+The fastest installable build is a **debug APK**. There is no signing config in this project, so do not use `assembleRelease` for the hackathon drop.
+
+From `android/`:
+
+```bat
+.\gradlew.bat :app:assembleDebug
+```
+
+Output: `android/app/build/outputs/apk/debug/app-debug.apk`. Attach that file to a GitHub Release (`v1.0-hackathon`). Judge-facing install steps, device requirements, and App Check caveats live in the root README section **Install the Android app (judges)**.
+
+Debug builds use `DebugAppCheckProviderFactory`. Cloud AI calls on a judge's device may fail without a registered debug token; on-device Nano and local rules still work. If you later ship a *release* APK, register the app's SHA-256 with **Play Integrity** in App Check (`PlayIntegrityAppCheckProviderFactory`).
