@@ -156,6 +156,17 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   }
 }
 
+/**
+ * Demo/ops path: Google sign-in (or a custom `ops` / `admin` claim) may read the
+ * full report feed and write clusters / work orders. Anonymous field reporters
+ * can only read their own documents.
+ */
+export function isOpsUser(user: User | null): boolean {
+  if (!user) return false
+  if (user.providerData.some((p) => p.providerId === 'google.com')) return true
+  return false
+}
+
 export function watchAuth(cb: (user: User | null) => void): () => void {
   if (!firebase) {
     cb(null)

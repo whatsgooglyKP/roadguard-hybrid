@@ -2,7 +2,15 @@ import type { InferenceSource, ReportStatus } from '../shared/types'
 
 const base = 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset whitespace-nowrap'
 
-export function SourceBadge({ source, compact = false }: { source: InferenceSource | null | undefined; compact?: boolean }) {
+export function SourceBadge({
+  source,
+  compact = false,
+  latencyMs,
+}: {
+  source: InferenceSource | null | undefined
+  compact?: boolean
+  latencyMs?: number | null
+}) {
   if (!source) return null
   const map: Record<InferenceSource, { label: string; cls: string; icon: string }> = {
     on_device: { label: 'On-Device', cls: 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/40', icon: '📱' },
@@ -11,9 +19,10 @@ export function SourceBadge({ source, compact = false }: { source: InferenceSour
   }
   const m = map[source]
   return (
-    <span className={`${base} ${m.cls}`} title={`Inference source: ${source}`}>
+    <span className={`${base} ${m.cls}`} title={`Inference source: ${source}${latencyMs != null ? ` · ${latencyMs} ms` : ''}`}>
       <span aria-hidden>{m.icon}</span>
       {!compact && m.label}
+      {latencyMs != null && <span className="font-medium opacity-80">{latencyMs} ms</span>}
     </span>
   )
 }

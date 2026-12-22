@@ -53,9 +53,11 @@ Download the Field App APK from the latest GitHub Release:
 
 **App Check and cloud features**
 
-The file on the Release is a **debug APK**. Debug builds use Firebase's debug App Check provider, which issues a *per-device* token. A judge's device will not have that token registered, so **cloud** Firebase AI Logic calls (repair escalation, Spanish translation, and the cloud half of `PREFER_ON_DEVICE` when Nano is unavailable) may be rejected. On-device Nano inference and the local-rules fallback still run on the phone. Firestore security rules require only a signed-in user (anonymous auth); they do not check App Check. After a successful sign-in, queued reports should appear on the [live dashboard](https://roadguard-hybrid.web.app) once the device is online.
+The file on the Release is a **debug APK**. Debug builds use Firebase's debug App Check provider, which issues a *per-device* token. A judge's device will not have that token registered, so **cloud** Firebase AI Logic calls (repair escalation, Spanish translation, and the cloud half of `PREFER_ON_DEVICE` when Nano is unavailable) may be rejected. On-device Nano inference and the local-rules fallback still run on the phone. Firestore rules let an anonymous reporter read only their own reports; they do not check App Check. After a successful phone sign-in, queued reports sync to Firestore. The hosted dashboard must **Sign in with Google** (ops path) before those reports appear on the map.
 
 The hosted dashboard at [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app) does not need the APK.
+
+**Judge path (5 minutes):** [docs/JUDGES.md](docs/JUDGES.md).
 
 ---
 
@@ -66,12 +68,12 @@ Every model call goes through the Firebase AI Logic SDKs: `firebase/ai` on web, 
 
 | # | Platform | Feature | Mode | Why this mode |
 |---|----------|---------|------|---------------|
-| 1 | Android | Photo + note hint → structured triage JSON (type, severity 1–5, ≤25-word summary, confidence, passable) | `PREFER_ON_DEVICE` | Must work in dead zones and during outages. On phones without Nano it falls back to the cloud automatically. |
+| 1 | Android | Photo + note hint → structured triage JSON (type, severity 1–5, ≤25-word summary, confidence, passable) | `PREFER_ON_DEVICE` | Must work in dead zones and during outages. On phones without Nano it falls back to the cloud automatically. The resident hint is omitted unless Nano is **Ready**, and any hint that is sent is scrubbed of names, phones, emails, and street addresses. |
 | 2 | Android | **Storm Mode** passability check ("can a car get through?") | `ONLY_ON_DEVICE` | Guaranteed to run locally with no network. It never quietly waits on a cell tower during a hurricane. |
 | 3 | Android | Driver safety tip shown after capture | `PREFER_IN_CLOUD` | Better wording when online, but still answers offline through Nano. |
 | 4 | Android | Repair escalation (approach + rough cost range), used when confidence is below the Remote Config threshold or severity is at or above the minimum | `ONLY_IN_CLOUD` | Needs a larger model. Queued and run automatically when connectivity returns. |
 | 5 | Android | Spanish translation of the summary | `ONLY_IN_CLOUD` | Nano is only validated for English and Korean, so Spanish goes to the cloud on purpose. |
-| 6 | Chrome | **PII scrub** of resident notes (names, phones, emails → `[NAME]` `[PHONE]` `[EMAIL]`) | `ONLY_ON_DEVICE` | Raw notes must never reach a cloud model. If Nano is unavailable, deterministic local regex rules run instead. There is **no** cloud fallback. |
+| 6 | Chrome | **PII scrub** of resident notes (names, phones, emails, street addresses → `[NAME]` `[PHONE]` `[EMAIL]` `[ADDRESS]`) | `ONLY_ON_DEVICE` | Raw notes must never reach a cloud model. If Nano is unavailable, deterministic local regex rules run instead. There is **no** cloud fallback. The Android app runs the same local rules **on the phone at capture** and syncs only `scrubbedNote`. |
 | 7 | Chrome | One-line dispatch summary per report | `PREFER_ON_DEVICE` | Fast and free locally, and works in any browser through the cloud fallback. Only redacted text goes in. The UI badges the real `inferenceSource`. |
 | 8 | Chrome | **Cluster & rank**: merge duplicate reports, adjust priority | `ONLY_IN_CLOUD` | Reasoning across many reports exceeds Nano's budget. Reports are **pre-grouped locally by Haversine distance (≤250 m)**, and only compact, scrubbed summaries are sent. |
 | 9 | Chrome | Work order generation → Markdown + CSV download | `ONLY_IN_CLOUD` | Long structured output (more than Nano's ~256-token sweet spot). Plain text with no agency branding. |
@@ -137,6 +139,14 @@ flowchart LR
 field for field. Timestamps are epoch milliseconds, enums are snake_case strings, and photos are stored as a ≤~100 KB
 base64 JPEG thumbnail inside the doc, so Firestore offline sync handles them with no Cloud Storage dependency.
 
+**Privacy / access:** Android scrubs the resident note on the phone before the Firestore write and keeps the raw
+string in on-device `SharedPreferences` only. `firestore.rules` lets a reporter read only their own reports.
+The dashboard ops feed requires Google sign-in (demo/ops path) or an `ops` / `admin` custom claim.
+`clusters` and `workOrders` are ops-only. Deploy the updated rules with Hosting.
+
+**Passability** is no longer `severity < 4` alone. Capture combines severity, Storm Mode `ONLY_ON_DEVICE`, and
+deterministic safety rules, stores `passabilityReason`, and sets `needsCloudReview` when confidence is low.
+
 ---
 
 ## Repo layout
@@ -145,14 +155,14 @@ base64 JPEG thumbnail inside the doc, so Firestore offline sync handles them wit
 roadguard-hybrid/
 ├── LICENSE                     Apache-2.0
 ├── firebase.json               Hosting (web/dist), Firestore, Remote Config, emulators
-├── firestore.rules             Signed-in users only; validated report schema; workflow-field updates
+├── firestore.rules             Reporter-only reads; Google/ops dashboard path; validated report schema
 ├── firestore.indexes.json
 ├── remoteconfig.template.json  confidence_escalation_threshold, auto_escalate_min_severity, cloud_model_name, cloud_enabled
 ├── web/                        Chrome desktop County Ops Dashboard (Vite + React + TS + Tailwind + Leaflet)
 │   ├── .env.example
 │   └── src/
 │       ├── shared/             types.ts · costModel.ts · seedReports.ts · regions.ts
-│       ├── lib/                firebase.ts · hybridAi.ts · reportsRepo.ts · geo.ts · pii.ts · workOrderFormat.ts
+│       ├── lib/                firebase.ts · hybridAi.ts · reportsRepo.ts · geo.ts · pii.ts · workOrderFormat.ts · passability.ts · triageValidate.ts · outboundLog.ts
 │       └── components/         Header · MapView · ReportFeed · DetailPanel · Badges · ConnectBanner
 └── android/                    Kotlin + Jetpack Compose Field App
     ├── ANDROID_SETUP.md
@@ -225,8 +235,59 @@ cd .. && firebase deploy --only hosting
 ```
 
 **For judges:** the dashboard is hosted at [roadguard-hybrid.web.app](https://roadguard-hybrid.web.app).
+Follow **[docs/JUDGES.md](docs/JUDGES.md)** for the 5-minute path, Google ops sign-in, and reCAPTCHA Enterprise setup.
 The Android APK and install steps are in **[Install the Android app (judges)](#install-the-android-app-judges)**
 above. Never commit App Check debug tokens, `web/.env.local`, or `google-services.json`.
+
+### Tests and the PII benchmark
+
+```bash
+cd web
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run benchmark:pii    # writes docs/pii-benchmark.json
+```
+
+Android JVM unit tests (PII scrubber, hint sanitizer, passability, local-rules fallback, triage guardrails):
+
+```bash
+cd android
+# google-services.json is git-ignored. For unit tests only you may copy the placeholder:
+# cp app/google-services.json.example app/google-services.json
+./gradlew :app:testDebugUnitTest
+```
+
+---
+
+## Measured
+
+Numbers below were produced on this repository by the commands in the previous section. They are **not** Pixel 10 hardware results.
+
+| Check | Result |
+|---|---|
+| Web Vitest | **35 / 35** tests passed (`pii`, `geo` pre-grouping, `costModel`, `workOrderFormat`, triage/passability guardrails) |
+| Web typecheck | `tsc -b --noEmit` exited 0 |
+| Web lint | `oxlint` exited 0 (existing Fast Refresh warnings in `Badges.tsx` only) |
+| PII-scrub benchmark | **30** notes (20 seed + 10 synthetic), **56** gold PII spans, **recall 1.00**, **precision 1.00**, **0** misses. Artifact: [`docs/pii-benchmark.json`](docs/pii-benchmark.json). Scrubber: deterministic `redactPiiLocally` in `web/src/lib/pii.ts`. |
+| Android unit tests | **14 / 14** passed (`./gradlew :app:testDebugUnitTest`) — PII scrubber, `hintFrom` name/phone/email stripping, passability, local-rules fallback, triage guardrails |
+
+### Pixel 10 on-device RDD2022 run (pending — do not invent numbers)
+
+Kevin still needs to run the on-device RDD2022 evaluation on the Pixel 10. This README does **not** report Pixel 10 accuracy, latency, or any other hardware benchmark. After that run, paste only the measured figures here.
+
+---
+
+## Known Limits
+
+- Android capture still writes `roadClass = "local"` and an empty `city`. Those fields are not yet resolved from OSM or a reverse geocoder.
+- Hosted cloud AI buttons need a **reCAPTCHA Enterprise** site key in the Hosting build (`VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`). Without it, cloud steps fall back to **Local rules**.
+- Tightened Firestore rules must be deployed (`firebase deploy --only firestore:rules`). Until then the live project still uses the previous world-readable signed-in rules.
+- Dashboard ops access uses Google sign-in as the documented demo path. A production deployment should set an `ops` custom claim.
+- Deterministic PII rules are cue- and pattern-based. Unusual name formats without a cue or adjacent contact can still slip through; the committed benchmark reports the measured recall/precision on the labeled set only.
+- Pixel 10 on-device RDD2022 accuracy and latency are pending the hardware run above.
+- The judge APK is a debug build; cloud AI on a new phone may fail App Check until that device token is registered.
 
 ---
 

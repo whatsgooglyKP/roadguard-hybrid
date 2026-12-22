@@ -72,8 +72,18 @@ export interface HazardReport {
   summary: string
   /** Model self-reported confidence 0..1. Below Remote Config threshold → cloud escalation. */
   confidence: number
-  /** Stored passability flag. Display and ranking use isImpassable() (severity >= 4), not this field alone. */
+  /**
+   * Combined passability decision written by current clients.
+   * Display uses isImpassable(): severity ≥ 4 is always impassable; newer docs
+   * also honor passable=false when passabilityReason is present.
+   */
   passable: boolean
+  /** Human-readable combined decision (severity + Storm Mode + safety rules). */
+  passabilityReason?: string | null
+  /** True when confidence is low or Storm Mode could not run on-device. */
+  needsCloudReview?: boolean
+  /** Wall-clock latency of the triage call, milliseconds. */
+  triageLatencyMs?: number | null
   lat: number
   lng: number
   /** Human-readable street / intersection label (no house numbers). */
@@ -106,15 +116,7 @@ export interface HazardReport {
   deviceModel: string | null
 }
 
-/**
- * Show a report as impassable only when severity is 4 or 5 (road unsafe / closed).
- * Older Android builds defaulted a missing Storm Mode answer to not passable, so
- * existing Firestore docs may have passable=false even for milder hazards.
- * Using severity means the dashboard is correct without waiting for new reports.
- */
-export function isImpassable(r: Pick<HazardReport, 'severity'>): boolean {
-  return r.severity >= 4
-}
+export { isImpassableReport as isImpassable } from '../lib/passability'
 
 export interface LatLng {
   lat: number

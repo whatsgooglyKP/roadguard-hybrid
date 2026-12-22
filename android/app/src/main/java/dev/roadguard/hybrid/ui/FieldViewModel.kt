@@ -17,11 +17,15 @@ import com.google.firebase.ai.DownloadStatus
 import com.google.firebase.ai.OnDeviceModelStatus
 import com.google.firebase.ai.type.PublicPreviewAPI
 import dev.roadguard.hybrid.ai.HybridTriageService
+import dev.roadguard.hybrid.ai.Passability
 import dev.roadguard.hybrid.data.HazardReport
 import dev.roadguard.hybrid.data.RemoteConfigManager
 import dev.roadguard.hybrid.data.ReportRepository
 import dev.roadguard.hybrid.data.Source
 import dev.roadguard.hybrid.data.Status
+import dev.roadguard.hybrid.privacy.HintSanitizer
+import dev.roadguard.hybrid.privacy.PiiScrubber
+import dev.roadguard.hybrid.privacy.RawNoteStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +45,9 @@ data class LastTriage(
     val safetyTipSource: String?,
     val willEscalate: Boolean,
     val thumbnail: Bitmap,
+    val outboundLog: String,
+    val passable: Boolean,
+    val passabilityReason: String,
 )
 
 data class FieldUiState(
@@ -62,6 +69,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
     private val config = RemoteConfigManager()
     private val ai = HybridTriageService(config)
     private val repo = ReportRepository()
+    private val rawNotes = RawNoteStore(app)
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
 
     private val _ui = MutableStateFlow(FieldUiState())
@@ -159,29 +167,50 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(busy = true, busyLabel = "Triaging…", error = null) }
             try {
                 val location = currentLocation()
-                val triage = ai.triage(photo, state.note.takeIf { it.isNotBlank() }?.let { hintFrom(it) })
+                val nanoReady = state.nano == NanoState.READY
+                // Omit the hint whenever PREFER_ON_DEVICE could fall back to the cloud.
+                val hint = HintSanitizer.hintFrom(state.note, nanoReady)
+                val triage = ai.triage(photo, hint)
                 val passability = if (state.stormMode) {
                     _ui.update { it.copy(busyLabel = "Storm Mode check (on-device)…") }
                     ai.stormPassability(photo)
                 } else null
+                val decision = Passability.decide(
+                    severity = triage.severity,
+                    hazardType = triage.hazardType,
+                    confidence = triage.confidence,
+                    stormMode = state.stormMode,
+                    modelPassable = triage.modelPassable,
+                    stormPassable = passability?.passable,
+                    stormRanOnDevice = passability?.ranOnDevice == true,
+                )
                 val (tip, tipSource) = ai.safetyTip(triage)
                 val thumb = HybridTriageService.downscale(photo, HybridTriageService.THUMB_EDGE_PX)
 
+                val scrubbed = PiiScrubber.redact(state.note).text
+                val reportId = repo.newReportId()
+                if (state.note.isNotBlank()) rawNotes.save(reportId, state.note)
+
                 val report = HazardReport(
-                    id = repo.newReportId(),
+                    id = reportId,
                     regionId = REGION_ID,
                     hazardType = triage.hazardType,
                     severity = triage.severity,
                     summary = triage.summary,
                     confidence = triage.confidence,
-                    // Impassable only at severity 4–5 (road unsafe / closed), not from a missing Storm Mode answer.
-                    passable = triage.severity < 4,
+                    passable = decision.passable,
+                    passabilityReason = decision.reason,
+                    needsCloudReview = decision.needsCloudReview,
+                    triageLatencyMs = triage.latencyMs,
                     lat = location?.first ?: 0.0,
                     lng = location?.second ?: 0.0,
                     locationLabel = location?.let { "GPS %.5f, %.5f".format(it.first, it.second) } ?: "Location unavailable",
                     city = "",
                     roadClass = "local",
-                    residentNote = state.note, // raw; scrubbed ON-DEVICE by the dashboard before any cloud use
+                    // Scrubbed on the phone. Raw note stays in RawNoteStore and is never written to Firestore.
+                    residentNote = scrubbed,
+                    scrubbedNote = scrubbed,
+                    scrubSource = Source.RULE_BASED,
                     thumbnailBase64 = HybridTriageService.thumbnailBase64(photo),
                     triageSource = triage.source,
                     status = Status.QUEUED,
@@ -193,12 +222,22 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
                 repo.submit(report) // lands in local cache instantly, even in airplane mode
 
                 val willEscalate = triage.source == Source.RULE_BASED ||
+                    decision.needsCloudReview ||
                     config.needsEscalation(triage.confidence, triage.severity)
+                val outbound = buildString {
+                    append("Triage hint left the on-device prompt: ")
+                    append(if (hint == null) "none (Nano not ready or empty note)" else "\"$hint\"")
+                    append(". Firestore fields: hazardType, severity, summary, confidence, passable, ")
+                    append("passabilityReason, lat, lng, scrubbedNote, thumbnail. Raw note stayed on this phone.")
+                }
                 _ui.update {
                     it.copy(
                         busy = false,
                         note = "",
-                        last = LastTriage(report.id, triage, passability, tip, tipSource, willEscalate, thumb),
+                        last = LastTriage(
+                            report.id, triage, passability, tip, tipSource, willEscalate, thumb,
+                            outbound, decision.passable, decision.reason,
+                        ),
                     )
                 }
                 if (willEscalate && _ui.value.online) processSyncAndEscalations()
@@ -223,7 +262,7 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
         if (!_ui.value.online || !config.cloudEnabled) return
         val toEscalate = snapshot.reports.filter {
             it.escalation == null && it.status != Status.REPAIRED && it.id !in escalationInFlight &&
-                (it.triageSource == Source.RULE_BASED || config.needsEscalation(it.confidence, it.severity))
+                (it.triageSource == Source.RULE_BASED || it.needsCloudReview || config.needsEscalation(it.confidence, it.severity))
         }
         for (r in toEscalate) {
             escalationInFlight += r.id
@@ -236,12 +275,6 @@ class FieldViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-    /** Pass only a short hazard hint to the model, never names/phones. */
-    private fun hintFrom(note: String): String =
-        note.replace(Regex("""\+?\d[\d\s().-]{7,}\d"""), "")
-            .replace(Regex("""[\w.+-]+@[\w-]+(\.[\w-]+)+"""), "")
-            .take(120)
 
     @SuppressLint("MissingPermission") // Permission is requested in FieldReportScreen before capture.
     private suspend fun currentLocation(): Pair<Double, Double>? = try {

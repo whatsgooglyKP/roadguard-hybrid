@@ -28,6 +28,8 @@ import { redactPiiLocally, stillHasContactPii } from './pii'
 import { scoreReports } from '../shared/costModel'
 import { isImpassable, type HazardCluster, type HazardReport, type HazardType, type InferenceSource, type NanoStatus, type WorkOrder } from '../shared/types'
 import { buildWorkOrderCsv, buildWorkOrderMarkdown, type WorkOrderPlan } from './workOrderFormat'
+import { destinationForSource, recordOutbound } from './outboundLog'
+import { parseJsonObject, validateClusterAdjustment, validateWorkOrderPlan } from './triageValidate'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Model factory
@@ -95,8 +97,13 @@ const asSource = (s: string | undefined, fallback: InferenceSource): InferenceSo
   s === 'on_device' || s === 'in_cloud' ? s : fallback
 
 function parseJson<T>(text: string): T {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim()
-  return JSON.parse(cleaned) as T
+  return parseJsonObject(text) as T
+}
+
+async function timed<T>(fn: () => Promise<T>): Promise<{ value: T; latencyMs: number }> {
+  const t0 = performance.now()
+  const value = await fn()
+  return { value, latencyMs: Math.round(performance.now() - t0) }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -156,26 +163,62 @@ Return only the rewritten note, nothing else.`
 export interface ScrubResult {
   text: string
   source: InferenceSource
+  latencyMs: number
   note?: string
 }
 
 export async function scrubPiiOnDevice(note: string): Promise<ScrubResult> {
   if (!firebase) {
-    return { text: redactPiiLocally(note).text, source: 'rule_based', note: 'Demo Mode: local redaction rules (no data left the browser).' }
+    const t0 = performance.now()
+    const text = redactPiiLocally(note).text
+    const latencyMs = Math.round(performance.now() - t0)
+    recordOutbound({
+      feature: 'PII scrub',
+      destination: 'local_only',
+      source: 'rule_based',
+      latencyMs,
+      fields: ['residentNote'],
+      payload: { stored: 'scrubbed locally', leftDevice: false },
+      note: 'Demo Mode: raw note never left the browser.',
+    })
+    return { text, source: 'rule_based', latencyMs, note: 'Demo Mode: local redaction rules (no data left the browser).' }
   }
   try {
     const m = model(InferenceMode.ONLY_ON_DEVICE, { systemInstruction: SCRUB_SYSTEM })
-    const result = await m.generateContent(`Note: ${note}`)
+    const { value: result, latencyMs } = await timed(() => m.generateContent(`Note: ${note}`))
     let text = result.response.text().trim()
     // Defense in depth: Nano is small — run deterministic rules on its output too.
     if (stillHasContactPii(text)) text = redactPiiLocally(text).text
-    return { text, source: asSource(result.response.inferenceSource, 'on_device') }
+    const source = asSource(result.response.inferenceSource, 'on_device')
+    recordOutbound({
+      feature: 'PII scrub',
+      destination: 'on_device',
+      source,
+      latencyMs,
+      fields: ['residentNote'],
+      payload: { mode: 'ONLY_ON_DEVICE', leftCloud: false, outputChars: text.length },
+      note: 'Raw note stayed on this machine (ONLY_ON_DEVICE).',
+    })
+    return { text, source, latencyMs }
   } catch (err) {
     // ONLY_ON_DEVICE throws when Nano isn't available. Never fall back to cloud for raw PII.
     console.warn('[RoadGuard] On-device scrub unavailable, using local rules', err)
-    return {
-      text: redactPiiLocally(note).text,
+    const t0 = performance.now()
+    const text = redactPiiLocally(note).text
+    const latencyMs = Math.round(performance.now() - t0)
+    recordOutbound({
+      feature: 'PII scrub',
+      destination: 'local_only',
       source: 'rule_based',
+      latencyMs,
+      fields: ['residentNote'],
+      payload: { leftCloud: false },
+      note: 'Nano unavailable; local rules ran. Raw note was NOT sent to the cloud.',
+    })
+    return {
+      text,
+      source: 'rule_based',
+      latencyMs,
       note: 'Gemini Nano unavailable — used local redaction rules instead. Raw note was NOT sent to the cloud.',
     }
   }
@@ -188,6 +231,7 @@ export async function scrubPiiOnDevice(note: string): Promise<ScrubResult> {
 export interface SummaryResult {
   text: string
   source: InferenceSource
+  latencyMs: number
   /** Set when a cloud/on-device call failed and local rules were used instead. */
   note?: string
 }
@@ -203,23 +247,57 @@ export async function summarizeReportHybrid(report: HazardReport): Promise<Summa
     `Field triage: ${report.summary}`,
     `Resident note (redacted): ${safeNote}`,
   ].join('\n')
+  const outboundFields = ['hazardType', 'severity', 'passable', 'locationLabel', 'city', 'summary', 'scrubbedNote']
 
-  const localSummary = (): SummaryResult => ({
+  const localSummary = (latencyMs: number): SummaryResult => ({
     text: `${report.severity >= 4 ? 'URGENT — ' : ''}${report.summary} ${isImpassable(report) ? 'Treat as impassable.' : 'Passable with caution.'}`,
     source: 'rule_based',
+    latencyMs,
   })
-  if (!firebase) return localSummary()
+  if (!firebase) {
+    const t0 = performance.now()
+    const res = localSummary(Math.round(performance.now() - t0))
+    recordOutbound({
+      feature: 'Dispatch summary',
+      destination: 'local_only',
+      source: 'rule_based',
+      latencyMs: res.latencyMs,
+      fields: outboundFields,
+      payload: { facts },
+    })
+    return res
+  }
   try {
   const m = model(InferenceMode.PREFER_ON_DEVICE, {
     systemInstruction:
       'You write one-sentence (max 30 words) dispatch summaries of road hazards for a county operations desk. Lead with the action needed. No names or contact details.',
     generationConfig: { maxOutputTokens: 120, temperature: 0.2 },
   })
-  const result = await m.generateContent(facts)
-  return { text: result.response.text().trim(), source: asSource(result.response.inferenceSource, 'in_cloud') }
+  const { value: result, latencyMs } = await timed(() => m.generateContent(facts))
+  const source = asSource(result.response.inferenceSource, 'in_cloud')
+  recordOutbound({
+    feature: 'Dispatch summary',
+    destination: destinationForSource(source),
+    source,
+    latencyMs,
+    fields: outboundFields,
+    payload: { facts, rawResidentNoteIncluded: false },
+  })
+  return { text: result.response.text().trim(), source, latencyMs }
   } catch (err) {
     console.warn('[RoadGuard] Hybrid summarize failed, using local rules', err)
-    return { ...localSummary(), note: cloudFailureNote('Summarize', err) }
+    const t0 = performance.now()
+    const res = { ...localSummary(Math.round(performance.now() - t0)), note: cloudFailureNote('Summarize', err) }
+    recordOutbound({
+      feature: 'Dispatch summary',
+      destination: 'local_only',
+      source: 'rule_based',
+      latencyMs: res.latencyMs,
+      fields: outboundFields,
+      payload: { facts },
+      note: res.note,
+    })
+    return res
   }
 }
 
@@ -291,6 +369,7 @@ export interface ClusterResult {
   clusters: HazardCluster[]
   source: InferenceSource
   preGroupCount: number
+  latencyMs: number
   note?: string
 }
 
@@ -299,8 +378,18 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
   const groups = preGroupByDistance(open, radiusMeters)
 
   if (!firebase) {
+    const t0 = performance.now()
     const clusters = groups.map((g) => buildCluster(g, { source: 'rule_based' }))
-    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length }
+    const latencyMs = Math.round(performance.now() - t0)
+    recordOutbound({
+      feature: 'Cluster & rank',
+      destination: 'local_only',
+      source: 'rule_based',
+      latencyMs,
+      fields: ['id', 'hazardType', 'severity', 'lat', 'lng'],
+      payload: { preGroupCount: groups.length, leftCloud: false },
+    })
+    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length, latencyMs }
   }
   try {
   assertCloudAllowed()
@@ -326,8 +415,9 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
       'You are a road-maintenance triage analyst. Reports were pre-grouped by distance (≤250 m). Within each group, merge reports that describe the SAME physical defect into one cluster; split reports that are different defects. Every input report id must appear in exactly one output cluster. Never invent ids. Never include personal information.',
     generationConfig: { responseMimeType: 'application/json', responseSchema: clusterSchema, temperature: 0.1 },
   })
-  const result = await m.generateContent(JSON.stringify({ groups: payload }))
+  const { value: result, latencyMs } = await timed(() => m.generateContent(JSON.stringify({ groups: payload })))
   const out = parseJson<CloudClusterOut>(result.response.text())
+  if (!out || !Array.isArray(out.clusters)) throw new Error('cluster JSON failed guardrails: missing clusters array')
 
   // Validate: only known ids, each used once; anything missing becomes a singleton.
   const byId = new Map(open.map((r) => [r.id, r]))
@@ -342,19 +432,40 @@ export async function clusterAndRankInCloud(reports: HazardReport[], radiusMeter
         mergedSummary: c.mergedSummary,
         rationale: c.rationale,
         hazardType: HAZARD_TYPES.includes(c.hazardType) ? c.hazardType : undefined,
-        adjustment: c.priorityAdjustment,
+        adjustment: validateClusterAdjustment(c.priorityAdjustment),
         source: 'in_cloud',
       }),
     )
   }
   for (const r of open) if (!used.has(r.id)) clusters.push(buildCluster([r], { source: 'rule_based' }))
 
-  return { clusters: rank(clusters), source: asSource(result.response.inferenceSource, 'in_cloud'), preGroupCount: groups.length }
+  const source = asSource(result.response.inferenceSource, 'in_cloud')
+  recordOutbound({
+    feature: 'Cluster & rank',
+    destination: 'in_cloud',
+    source,
+    latencyMs,
+    fields: ['id', 'type', 'severity', 'passable', 'road', 'where', 'summary', 'scrubbedNote'],
+    payload: { groups: payload, rawResidentNoteIncluded: false },
+  })
+  return { clusters: rank(clusters), source, preGroupCount: groups.length, latencyMs }
   } catch (err) {
     // Graceful degradation: local Haversine grouping + deterministic scoring.
     console.warn('[RoadGuard] Cloud cluster/rank failed, using local rules', err)
+    const t0 = performance.now()
     const clusters = groups.map((g) => buildCluster(g, { source: 'rule_based' }))
-    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length, note: cloudFailureNote('Cluster & Rank', err) }
+    const latencyMs = Math.round(performance.now() - t0)
+    const note = cloudFailureNote('Cluster & Rank', err)
+    recordOutbound({
+      feature: 'Cluster & rank',
+      destination: 'local_only',
+      source: 'rule_based',
+      latencyMs,
+      fields: ['id', 'hazardType', 'severity'],
+      payload: { fallback: true },
+      note,
+    })
+    return { clusters: rank(clusters), source: 'rule_based', preGroupCount: groups.length, latencyMs, note }
   }
 }
 
@@ -392,6 +503,7 @@ function localPlan(cluster: HazardCluster): WorkOrderPlan {
 export interface WorkOrderResult {
   workOrder: WorkOrder
   source: InferenceSource
+  latencyMs: number
   note?: string
 }
 
@@ -399,9 +511,22 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
   let plan: WorkOrderPlan
   let source: InferenceSource
   let note: string | undefined
+  let latencyMs = 0
+  const outboundPayload = {
+    location: cluster.locationLabel,
+    hazardType: cluster.hazardType,
+    maxSeverity: cluster.maxSeverity,
+    summary: cluster.mergedSummary,
+    rationale: cluster.rationale,
+    reportCount: members.length,
+    impassable: members.some((r) => isImpassable(r)),
+    fieldSummaries: members.map((r) => r.summary),
+  }
   if (!firebase) {
+    const t0 = performance.now()
     plan = localPlan(cluster)
     source = 'rule_based'
+    latencyMs = Math.round(performance.now() - t0)
   } else {
     try {
     assertCloudAllowed()
@@ -410,27 +535,31 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
         'You draft concise, practical road-repair work orders for a generic public-works crew. Do not reference or imply any specific government agency, seal, or logo. Do not include personal information. Costs are provided separately — do not invent dollar amounts.',
       generationConfig: { responseMimeType: 'application/json', responseSchema: workOrderSchema, temperature: 0.3 },
     })
-    const result = await m.generateContent(
-      JSON.stringify({
-        location: cluster.locationLabel,
-        hazardType: cluster.hazardType,
-        maxSeverity: cluster.maxSeverity,
-        summary: cluster.mergedSummary,
-        rationale: cluster.rationale,
-        reportCount: members.length,
-        impassable: members.some((r) => isImpassable(r)),
-        fieldSummaries: members.map((r) => r.summary),
-      }),
-    )
-    plan = parseJson<WorkOrderPlan>(result.response.text())
-    source = asSource(result.response.inferenceSource, 'in_cloud')
+    const timedResult = await timed(() => m.generateContent(JSON.stringify(outboundPayload)))
+    latencyMs = timedResult.latencyMs
+    const parsed = parseJson<WorkOrderPlan>(timedResult.value.response.text())
+    const guard = validateWorkOrderPlan(parsed)
+    if (!guard.ok) throw new Error(`work order JSON failed guardrails: ${guard.errors.join('; ')}`)
+    plan = parsed
+    source = asSource(timedResult.value.response.inferenceSource, 'in_cloud')
     } catch (err) {
       console.warn('[RoadGuard] Cloud work order failed, using local template', err)
+      const t0 = performance.now()
       plan = localPlan(cluster)
       source = 'rule_based'
+      latencyMs = Math.round(performance.now() - t0)
       note = cloudFailureNote('Work order', err)
     }
   }
+  recordOutbound({
+    feature: 'Work order',
+    destination: destinationForSource(source),
+    source,
+    latencyMs,
+    fields: Object.keys(outboundPayload),
+    payload: { ...outboundPayload, rawResidentNoteIncluded: false },
+    note,
+  })
   const createdAtMs = Date.now()
   const workOrder: WorkOrder = {
     id: `wo-${cluster.id}-${createdAtMs}`,
@@ -443,5 +572,5 @@ export async function generateWorkOrderInCloud(cluster: HazardCluster, members: 
     source,
     createdAtMs,
   }
-  return { workOrder, source, note }
+  return { workOrder, source, latencyMs, note }
 }
