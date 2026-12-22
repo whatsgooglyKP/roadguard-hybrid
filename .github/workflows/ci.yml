@@ -48,6 +48,9 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # Default packages still include the removed `tools` SDK package.
+          packages: platform-tools
       - name: Install SDK packages
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
       - name: Provide placeholder google-services.json for unit tests
