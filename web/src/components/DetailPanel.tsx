@@ -7,7 +7,7 @@ export type BusyAction = 'scrub' | 'summarize' | 'cluster' | 'workorder' | 'repa
 
 interface Props {
   report: HazardReport | null
-  summary: { text: string; source: InferenceSource } | undefined
+  summary: { text: string; source: InferenceSource; latencyMs?: number } | undefined
   clusters: HazardCluster[]
   workOrders: Record<string, WorkOrder>
   busy: BusyAction
@@ -69,7 +69,7 @@ export function DetailPanel(p: Props) {
           <div className="space-y-1 text-xs">
             <div className="flex items-center gap-1.5">
               <span className="font-semibold text-slate-200">Field triage</span>
-              <SourceBadge source={r.triageSource} />
+              <SourceBadge source={r.triageSource} latencyMs={r.triageLatencyMs} />
               <span className="text-slate-400">conf {(r.confidence * 100).toFixed(0)}%</span>
               {needsEscalation && (
                 <span className="rounded bg-fuchsia-500/15 px-1.5 text-[10px] font-semibold text-fuchsia-300" title={`Remote Config: escalate if confidence < ${p.confidenceThreshold} or severity ≥ ${p.autoEscalateMinSeverity}`}>
@@ -79,12 +79,17 @@ export function DetailPanel(p: Props) {
             </div>
             <p className="text-slate-300">{r.summary}</p>
             <p className="text-slate-400">{isImpassable(r) ? '⛔ Not passable' : 'Passable by car'}{r.stormMode ? ' · captured in Storm Mode' : ''}{r.deviceModel ? ` · ${r.deviceModel}` : ''}</p>
+            {r.passabilityReason && <p className="text-[11px] text-slate-500">{r.passabilityReason}</p>}
+            {r.needsCloudReview && <p className="text-[11px] font-semibold text-fuchsia-300">Flagged for cloud review when online</p>}
           </div>
 
           <div className="space-y-1.5 rounded-lg bg-slate-950/60 p-2 text-xs">
             <div className="flex items-center gap-1.5">
               <span className="font-semibold text-slate-200">Resident note</span>
-              {!r.scrubbedNote && <span className="rounded bg-red-500/15 px-1.5 text-[10px] font-semibold text-red-300">contains PII · stays local</span>}
+              {!r.scrubbedNote && <span className="rounded bg-red-500/15 px-1.5 text-[10px] font-semibold text-red-300">contains PII · scrub before cloud</span>}
+              {r.scrubbedNote && r.residentNote === r.scrubbedNote && (
+                <span className="rounded bg-emerald-500/15 px-1.5 text-[10px] font-semibold text-emerald-300">scrubbed on the phone before sync</span>
+              )}
             </div>
             <p className={r.scrubbedNote ? 'text-slate-500 line-through decoration-slate-600' : 'text-slate-300'}>{r.residentNote}</p>
             {r.scrubbedNote && (
@@ -99,7 +104,7 @@ export function DetailPanel(p: Props) {
             <div className="rounded-lg bg-slate-950/60 p-2 text-xs">
               <div className="mb-1 flex items-center gap-1.5">
                 <span className="font-semibold text-slate-200">Dispatch summary</span>
-                <SourceBadge source={p.summary.source} />
+                <SourceBadge source={p.summary.source} latencyMs={p.summary.latencyMs} />
               </div>
               <p className="text-slate-200">{p.summary.text}</p>
             </div>

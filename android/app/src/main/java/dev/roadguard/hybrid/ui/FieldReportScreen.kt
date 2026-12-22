@@ -133,7 +133,7 @@ fun FieldReportScreen(vm: FieldViewModel) {
                     onValueChange = vm::setNote,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Optional note (e.g. \"deep pothole, right lane\")") },
-                    supportingText = { Text("Contact details stay out of AI prompts; the county dashboard scrubs them on-device.", fontSize = 11.sp) },
+                    supportingText = { Text("Notes are scrubbed on this phone before sync. Raw text never goes to Firestore.", fontSize = 11.sp) },
                     minLines = 2,
                 )
             }
@@ -257,20 +257,22 @@ private fun TriageCard(last: LastTriage, live: HazardReport?, pending: Boolean) 
                         Text(r.hazardType.replace('_', ' ').replaceFirstChar { it.uppercase() }, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                     Spacer(Modifier.height(4.dp))
-                    SourceChip(r.source)
+                    SourceChip(r.source, r.latencyMs)
                 }
             }
             Text(r.summary, color = Color.White)
             Text(
-                "Confidence ${(r.confidence * 100).toInt()}% · ${if (r.severity < 4) "Passable" else "⛔ Not passable"}",
+                "Confidence ${(r.confidence * 100).toInt()}% · ${if (last.passable) "Passable" else "⛔ Not passable"}",
                 color = Slate400, fontSize = 12.sp,
             )
+            Text(last.passabilityReason, color = Slate400, fontSize = 11.sp)
             last.passability?.let { p ->
                 Text(
-                    (if (p.ranOnDevice) "📱 Storm check (on-device): " else "Storm check unavailable: ") + p.reason,
+                    (if (p.ranOnDevice) "📱 Storm check (on-device, ${p.latencyMs} ms): " else "Storm check unavailable: ") + p.reason,
                     color = Amber, fontSize = 12.sp,
                 )
             }
+            Text("Under the hood: ${last.outboundLog}", color = Slate400, fontSize = 11.sp)
             last.safetyTip?.let { tip ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Tip: $tip", color = Slate400, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -303,7 +305,7 @@ private fun ReportRow(r: HazardReport, pending: Boolean) {
             Text(r.summary, color = Color.White, fontSize = 13.sp, maxLines = 2)
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SourceChip(r.triageSource)
+                SourceChip(r.triageSource, r.triageLatencyMs)
                 StatusChip(r.status, pending)
             }
         }
@@ -326,10 +328,13 @@ private fun StatusChip(status: String, pending: Boolean) {
 }
 
 @Composable
-private fun SourceChip(source: String) = when (source) {
-    Source.ON_DEVICE -> Chip("📱 On-Device", Emerald)
-    Source.IN_CLOUD -> Chip("☁️ Cloud", Sky)
-    else -> Chip("⚙️ Rules", Slate400)
+private fun SourceChip(source: String, latencyMs: Long? = null): Unit {
+    val suffix = latencyMs?.let { " · ${it} ms" }.orEmpty()
+    when (source) {
+        Source.ON_DEVICE -> Chip("📱 On-Device$suffix", Emerald)
+        Source.IN_CLOUD -> Chip("☁️ Cloud$suffix", Sky)
+        else -> Chip("⚙️ Rules$suffix", Slate400)
+    }
 }
 
 @Composable

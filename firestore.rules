@@ -1,16 +1,42 @@
 rules_version = '2';
 
-// RoadGuard Hybrid — Firestore security rules (hackathon baseline).
-// Any signed-in user (Anonymous or Google) can file reports from the field app.
-// Dashboard updates are limited to workflow fields. For production, gate
-// dashboard writes behind a custom claim, e.g. request.auth.token.ops == true.
+// RoadGuard Hybrid — Firestore security rules.
+//
+// Privacy model:
+//   - Field reporters (anonymous auth) may create reports and read/update ONLY
+//     their own documents. Reports are no longer world-readable.
+//   - County ops reads the full feed. Demo/ops path: Google sign-in on the
+//     dashboard (`sign_in_provider == 'google.com'`). Production should also
+//     set a custom claim `ops` or `admin` via the Admin SDK.
+//   - clusters and workOrders are ops-only.
+//   - Reporter creates must include a scrubbedNote and must not contain a
+//     phone number or email in residentNote (the Android app scrubs on-device
+//     before sync). Ops may seed fictional demo notes that still contain
+//     555-01xx numbers so the dashboard PII-scrub beat can run.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
 
+    function isOps() {
+      return signedIn() && (
+        request.auth.token.ops == true
+        || request.auth.token.admin == true
+        || request.auth.token.firebase.sign_in_provider == 'google.com'
+      );
+    }
+
+    function isReporter() {
+      return signedIn() && resource.data.reporterUid == request.auth.uid;
+    }
+
     function validStatus(s) {
       return s in ['queued', 'synced', 'escalated', 'clustered', 'work_order', 'repaired'];
+    }
+
+    function hasContactPii(s) {
+      return s.matches('.*[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}.*')
+        || s.matches('.*[0-9]{3}[-. ][0-9]{3}[-. ][0-9]{4}.*');
     }
 
     function validNewReport(d) {
@@ -24,29 +50,43 @@ service cloud.firestore {
         && d.summary is string && d.summary.size() <= 400
         && d.residentNote is string && d.residentNote.size() <= 2000
         && validStatus(d.status)
-        // ~100 KB JPEG thumbnail as base64 (≈ 137 KB of text); keep docs well under 1 MiB.
+        && d.reporterUid == request.auth.uid
         && (!('thumbnailBase64' in d) || d.thumbnailBase64 == null
             || (d.thumbnailBase64 is string && d.thumbnailBase64.size() <= 200000));
     }
 
+    function reporterCreateSafe(d) {
+      return d.scrubbedNote is string && d.scrubbedNote.size() <= 2000
+        && !hasContactPii(d.residentNote)
+        && !hasContactPii(d.scrubbedNote);
+    }
+
     match /reports/{reportId} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.id == reportId && validNewReport(request.resource.data);
-      // Reporter can re-sync their own doc; dashboard can move workflow fields.
+      allow get: if isOps() || isReporter();
+      allow list: if isOps() || (signedIn() && resource.data.reporterUid == request.auth.uid);
+      allow create: if signedIn() && request.resource.data.id == reportId && validNewReport(request.resource.data)
+        && (isOps() || reporterCreateSafe(request.resource.data));
       allow update: if signedIn()
         && validStatus(request.resource.data.status)
-        && (resource.data.reporterUid == request.auth.uid
-            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(
-                 ['status', 'repairedAtMs', 'syncedAtMs', 'scrubbedNote', 'scrubSource', 'escalation', 'clusterId']));
+        && (
+          (resource.data.reporterUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'syncedAtMs', 'escalation', 'scrubbedNote', 'scrubSource',
+                           'passable', 'passabilityReason', 'needsCloudReview', 'triageLatencyMs']))
+          || (isOps()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                 ['status', 'repairedAtMs', 'syncedAtMs', 'scrubbedNote', 'scrubSource', 'escalation', 'clusterId',
+                  'passable', 'passabilityReason', 'needsCloudReview', 'triageLatencyMs']))
+        );
       allow delete: if false;
     }
 
     match /clusters/{clusterId} {
-      allow read, write: if signedIn();
+      allow read, write: if isOps();
     }
 
     match /workOrders/{workOrderId} {
-      allow read, write: if signedIn();
+      allow read, write: if isOps();
     }
   }
 }

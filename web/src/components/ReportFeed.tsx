@@ -99,7 +99,7 @@ export function ReportFeed(p: Props) {
                 </div>
                 <p className="mt-0.5 line-clamp-2 text-xs text-slate-300">{r.summary}</p>
                 <div className="mt-1 flex flex-wrap items-center gap-1">
-                  <SourceBadge source={r.triageSource} />
+                  <SourceBadge source={r.triageSource} latencyMs={r.triageLatencyMs} compact />
                   <StatusBadge status={r.status} />
                   {r.stormMode && <span className="text-[11px] text-amber-300">⛈️</span>}
                   {isImpassable(r) && <span className="text-[11px] font-semibold text-red-300">⛔ impassable</span>}

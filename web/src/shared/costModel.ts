@@ -76,7 +76,7 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
  * Score a group of nearby reports (1+). More independent reports at one spot
  * raise confidence the defect is real and increase priority.
  */
-export function scoreReports(reports: Pick<HazardReport, 'hazardType' | 'severity' | 'roadClass' | 'stormMode'>[]): PriorityBreakdown {
+export function scoreReports(reports: Pick<HazardReport, 'hazardType' | 'severity' | 'roadClass' | 'stormMode' | 'passable' | 'passabilityReason'>[]): PriorityBreakdown {
   if (reports.length === 0) {
     return { score: 0, proactiveCostUsd: 0, expectedAvoidedCostUsd: 0, benefitCostRatio: 0, factors: [] }
   }

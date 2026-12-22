@@ -23,6 +23,7 @@ import dev.roadguard.hybrid.data.HazardReport
 import dev.roadguard.hybrid.data.HazardType
 import dev.roadguard.hybrid.data.RemoteConfigManager
 import dev.roadguard.hybrid.data.Source
+import kotlin.system.measureTimeMillis
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -137,6 +138,8 @@ class HybridTriageService(
         val confidence: Double,
         val passable: Boolean,
         val source: String,
+        val latencyMs: Long = 0,
+        val modelPassable: Boolean? = null,
     )
 
     suspend fun triage(photo: Bitmap, residentHint: String?): TriageResult {
@@ -157,45 +160,58 @@ class HybridTriageService(
             )
         }
         return try {
-            val response = triageModel().generateContent(prompt)
+            lateinit var response: com.google.firebase.ai.type.GenerateContentResponse
+            val latencyMs = measureTimeMillis {
+                response = triageModel().generateContent(prompt)
+            }
             val o = JSONObject(response.text.orEmpty().stripFences())
-            val severity = o.optInt("severity", 3).coerceIn(1, 5)
+            val guarded = TriageGuardrails.validate(
+                hazardType = o.optString("hazardType").ifBlank { null },
+                severity = if (o.has("severity")) o.optInt("severity") else null,
+                summary = o.optString("summary").ifBlank { null },
+                confidence = if (o.has("confidence")) o.optDouble("confidence") else null,
+                passable = if (o.has("passable") && o.opt("passable") is Boolean) o.getBoolean("passable") else null,
+            )
+            if (!guarded.ok || guarded.value == null) {
+                Log.w(TAG, "Triage JSON failed guardrails: ${guarded.errors}")
+                val fb = LocalRules.fallbackTriage(residentHint)
+                return TriageResult(fb.hazardType, fb.severity, fb.summary, fb.confidence, fb.passable, fb.source, latencyMs, fb.passable)
+            }
+            val v = guarded.value
             TriageResult(
-                hazardType = o.optString("hazardType", HazardType.OTHER).takeIf { it in HazardType.ALL } ?: HazardType.OTHER,
-                severity = severity,
-                summary = o.optString("summary", "Road hazard reported.").take(200),
-                confidence = o.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
-                // Stored and shown as impassable only at severity 4–5, even if the model omitted passable.
-                passable = severity < 4,
+                hazardType = v.hazardType,
+                severity = v.severity,
+                summary = v.summary.take(200),
+                confidence = v.confidence,
+                passable = v.passable,
                 source = response.inferenceSource.toSourceString(),
+                latencyMs = latencyMs,
+                modelPassable = v.passable,
             )
         } catch (e: Exception) {
             // No Nano AND no network (or AICore BUSY): deterministic fallback, flagged for cloud later.
             Log.w(TAG, "Hybrid triage failed — using rule-based fallback", e)
-            TriageResult(
-                hazardType = guessTypeFromHint(residentHint),
-                severity = 3,
-                summary = "Hazard photo captured offline; AI triage pending.",
-                confidence = 0.2,
-                passable = true, // severity 3 is not impassable
-                source = Source.RULE_BASED,
-            )
+            val fb = LocalRules.fallbackTriage(residentHint)
+            TriageResult(fb.hazardType, fb.severity, fb.summary, fb.confidence, fb.passable, fb.source, 0, fb.passable)
         }
     }
 
     // ── 2) Storm Mode passability — ONLY_ON_DEVICE ────────────────────────────────────
-    data class PassabilityResult(val passable: Boolean, val reason: String, val ranOnDevice: Boolean)
+    data class PassabilityResult(val passable: Boolean, val reason: String, val ranOnDevice: Boolean, val latencyMs: Long = 0)
 
     suspend fun stormPassability(photo: Bitmap): PassabilityResult = try {
-        val response = stormModel().generateContent(
-            content {
-                image(downscale(photo, MAX_MODEL_EDGE_PX))
-                text("Storm Mode: can a normal passenger car get through what is shown? Return JSON {passable, reason}. Set passable to false only if the hazard blocks or makes the lane unsafe for a normal car. If you cannot tell, set passable to true.")
-            }
-        )
+        lateinit var response: com.google.firebase.ai.type.GenerateContentResponse
+        val latencyMs = measureTimeMillis {
+            response = stormModel().generateContent(
+                content {
+                    image(downscale(photo, MAX_MODEL_EDGE_PX))
+                    text("Storm Mode: can a normal passenger car get through what is shown? Return JSON {passable, reason}. Set passable to false only if the hazard blocks or makes the lane unsafe for a normal car. If you cannot tell, set passable to true.")
+                }
+            )
+        }
         val o = JSONObject(response.text.orEmpty().stripFences())
         // A missing field is unknown, not impassable.
-        PassabilityResult(o.optBoolean("passable", true), o.optString("reason", ""), ranOnDevice = true)
+        PassabilityResult(o.optBoolean("passable", true), o.optString("reason", ""), ranOnDevice = true, latencyMs = latencyMs)
     } catch (e: Exception) {
         // ONLY_ON_DEVICE throws when Nano is unavailable — never silently hit the network.
         Log.w(TAG, "On-device passability unavailable", e)
@@ -249,19 +265,6 @@ class HybridTriageService(
 
     private fun String.stripFences(): String =
         trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-
-    private fun guessTypeFromHint(hint: String?): String {
-        val h = hint.orEmpty().lowercase()
-        return when {
-            "sinkhole" in h || "depression" in h -> HazardType.SINKHOLE
-            "flood" in h || "water" in h -> HazardType.FLOODING
-            "tree" in h || "limb" in h -> HazardType.DOWNED_TREE
-            "signal" in h || "light" in h -> HazardType.SIGNAL_OUTAGE
-            "washout" in h || "erosion" in h -> HazardType.WASHOUT
-            "pothole" in h -> HazardType.POTHOLE
-            else -> HazardType.OTHER
-        }
-    }
 
     companion object {
         private const val TAG = "RoadGuard/AI"

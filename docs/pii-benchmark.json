@@ -1,0 +1,196 @@
+{
+  "generatedAt": "2026-12-22T15:48:53.365Z",
+  "scrubber": "web/src/lib/pii.ts redactPiiLocally (deterministic local rules)",
+  "notesTested": 30,
+  "goldPiiSpans": 56,
+  "truePositives": 56,
+  "falseNegatives": 0,
+  "keepChecks": 33,
+  "keepFailures": 0,
+  "recall": 1,
+  "precision": 1,
+  "misses": [],
+  "keepMisses": [],
+  "perNote": [
+    {
+      "id": "demo-001",
+      "removed": 2,
+      "output": "Blew a tire here this morning. Call me back — [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-002",
+      "removed": 2,
+      "output": "Saw two cars swerve. I am [NAME], text [PHONE] if you need photos.",
+      "missed": []
+    },
+    {
+      "id": "demo-003",
+      "removed": 2,
+      "output": "Low light, not sure how deep. — [NAME] ([EMAIL])",
+      "missed": []
+    },
+    {
+      "id": "demo-004",
+      "removed": 2,
+      "output": "Debris still there at 6pm. Contact [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-005",
+      "removed": 2,
+      "output": "Signals out since the storm. Owner of the shop on the corner, [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-006",
+      "removed": 0,
+      "output": "Bus stop splash zone when it rains.",
+      "missed": []
+    },
+    {
+      "id": "demo-007",
+      "removed": 2,
+      "output": "Limb came down overnight. Reported by [NAME], cell [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-008",
+      "removed": 2,
+      "output": "Drain looks clogged with leaves. — [NAME] [PHONE]",
+      "missed": []
+    },
+    {
+      "id": "demo-009",
+      "removed": 2,
+      "output": "Rideshare driver, hit it 3 times this week. [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-010",
+      "removed": 2,
+      "output": "Flashing since about 4pm. [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-011",
+      "removed": 2,
+      "output": "Edge is crumbling into the ditch. Neighbor [NAME] [PHONE] has video.",
+      "missed": []
+    },
+    {
+      "id": "demo-012",
+      "removed": 2,
+      "output": "It got bigger since yesterday!! Please call [NAME] [PHONE] asap.",
+      "missed": []
+    },
+    {
+      "id": "demo-013",
+      "removed": 2,
+      "output": "Walking my dog and noticed the dip. [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-014",
+      "removed": 2,
+      "output": "A sedan stalled out here. Witness: [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-015",
+      "removed": 2,
+      "output": "No cones yet. — [NAME] [PHONE]",
+      "missed": []
+    },
+    {
+      "id": "demo-016",
+      "removed": 2,
+      "output": "Same spot my neighbor reported, still getting worse. [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-017",
+      "removed": 2,
+      "output": "Might be nothing but worth a look. [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-018",
+      "removed": 0,
+      "output": "Not blocking anything, just FYI.",
+      "missed": []
+    },
+    {
+      "id": "demo-019",
+      "removed": 2,
+      "output": "Turn lane is rough. [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "demo-020",
+      "removed": 2,
+      "output": "No cell signal out here, sent this from airplane mode. [NAME] [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "syn-01",
+      "removed": 2,
+      "output": "Deep pothole, right lane. Call me back — [NAME], [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "syn-02",
+      "removed": 2,
+      "output": "I am [NAME] and my email is [EMAIL]. Water over both lanes.",
+      "missed": []
+    },
+    {
+      "id": "syn-03",
+      "removed": 3,
+      "output": "Sinkhole opening in front of [ADDRESS] Neighbor [NAME] [PHONE] has video.",
+      "missed": []
+    },
+    {
+      "id": "syn-04",
+      "removed": 2,
+      "output": "Witness: [NAME] [PHONE]. A sedan stalled in the flood.",
+      "missed": []
+    },
+    {
+      "id": "syn-05",
+      "removed": 2,
+      "output": "Please call [NAME] [PHONE] asap. Depression got bigger.",
+      "missed": []
+    },
+    {
+      "id": "syn-06",
+      "removed": 2,
+      "output": "Reported by [NAME], cell [PHONE]. Oak limb blocking the lane.",
+      "missed": []
+    },
+    {
+      "id": "syn-07",
+      "removed": 3,
+      "output": "Contact [NAME] at [EMAIL] or [PHONE].",
+      "missed": []
+    },
+    {
+      "id": "syn-08",
+      "removed": 3,
+      "output": "Washout near [ADDRESS] after the storm. — [NAME] [PHONE]",
+      "missed": []
+    },
+    {
+      "id": "syn-09",
+      "removed": 1,
+      "output": "My name is [NAME]. Signals out since the storm.",
+      "missed": []
+    },
+    {
+      "id": "syn-10",
+      "removed": 0,
+      "output": "Bus stop splash zone when it rains.",
+      "missed": []
+    }
+  ]
+}

@@ -5,7 +5,8 @@ import { DetailPanel, type BusyAction } from './components/DetailPanel'
 import { Header } from './components/Header'
 import { MapView } from './components/MapView'
 import { ReportFeed, type SourceFilter, type StatusFilter } from './components/ReportFeed'
-import { appCheckWarning, firebase, isFirebaseConfigured, loadRuntimeConfig, REMOTE_CONFIG_DEFAULTS, signInAnon, signInWithGoogle, watchAuth, type RuntimeConfig } from './lib/firebase'
+import { UnderTheHood } from './components/UnderTheHood'
+import { appCheckWarning, firebase, isFirebaseConfigured, isOpsUser, loadRuntimeConfig, REMOTE_CONFIG_DEFAULTS, signInAnon, signInWithGoogle, watchAuth, type RuntimeConfig } from './lib/firebase'
 import {
   checkChromeNano,
   clusterAndRankInCloud,
@@ -50,7 +51,7 @@ export default function App() {
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  const [summaries, setSummaries] = useState<Record<string, { text: string; source: InferenceSource }>>({})
+  const [summaries, setSummaries] = useState<Record<string, { text: string; source: InferenceSource; latencyMs?: number }>>({})
   const [clusters, setClusters] = useState<HazardCluster[]>([])
   const [workOrders, setWorkOrders] = useState<Record<string, WorkOrder>>({})
   const [busy, setBusy] = useState<BusyAction>(null)
@@ -86,9 +87,13 @@ export default function App() {
     }
   }, [])
 
+  const ops = isOpsUser(user)
+
   // ── Live Firestore feed (or Demo Mode local state) ─────────────────────
+  // Tightened rules: only the reporter or an ops user (Google sign-in / ops claim)
+  // can read the full feed. Anonymous dashboard sessions must sign in with Google.
   useEffect(() => {
-    if (!firebase || !user) return
+    if (!firebase || !user || !ops) return
     const scoped = regionId === 'anywhere' ? null : regionId
     return subscribeReports(
       scoped,
@@ -98,7 +103,7 @@ export default function App() {
       },
       (err) => toast('error', `Firestore: ${err.message}`),
     )
-  }, [regionId, user, toast])
+  }, [regionId, user, ops, toast])
 
   const patchLocal = (id: string, patch: Partial<HazardReport>) => setReports((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
 
@@ -120,6 +125,10 @@ export default function App() {
     setSeeding(true)
     try {
       if (firebase) {
+        if (!ops) {
+          toast('error', 'Sign in with Google to seed demo reports (ops path).')
+          return
+        }
         await seedReports(SEED_REPORTS, user?.uid ?? null)
         toast('success', 'Seeded 20 fictional Central Florida reports to Firestore.')
       } else {
@@ -170,7 +179,7 @@ export default function App() {
     setBusy('summarize')
     try {
       const res = await summarizeReportHybrid(selected)
-      setSummaries((s) => ({ ...s, [selected.id]: { text: res.text, source: res.source } }))
+      setSummaries((s) => ({ ...s, [selected.id]: { text: res.text, source: res.source, latencyMs: res.latencyMs } }))
       if (res.note) toast('info', res.note)
     } catch (e) {
       toast('error', `Summarize failed: ${(e as Error).message}`)
@@ -262,7 +271,7 @@ export default function App() {
         user={user}
         onGoogleSignIn={onGoogleSignIn}
       />
-      <ConnectBanner configured={isFirebaseConfigured && connected} appCheckWarning={appCheckWarning} />
+      <ConnectBanner configured={isFirebaseConfigured && connected} appCheckWarning={appCheckWarning} needsOpsSignIn={Boolean(connected && user && !ops)} onGoogleSignIn={onGoogleSignIn} />
 
       <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)_400px]">
         <div className="min-h-0 border-r border-slate-800 bg-slate-900/40 max-lg:h-[45vh]">
@@ -306,6 +315,8 @@ export default function App() {
           />
         </div>
       </main>
+
+      <UnderTheHood />
 
       <div className="pointer-events-none fixed bottom-4 right-4 z-[1000] flex w-96 flex-col gap-2">
         {toasts.map((t) => (
